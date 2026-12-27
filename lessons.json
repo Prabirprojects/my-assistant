@@ -1,0 +1,42 @@
+[
+  {
+    "category": "search",
+    "lesson": "For web, movie, YouTube, YouTube Music, or Naukri searches, always use web_search (or open_app_or_url with a direct URL) instead of type_text so queries never land in the wrong window.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "typing",
+    "lesson": "Never type into Antigravity or a code editor unless the user explicitly asked. Always pass expected_window to type_text and press_keys, and verify active_window matches.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "whatsapp",
+    "lesson": "For WhatsApp video calls (vc) or voice calls, ALWAYS call whatsapp_call(call_type='video'|'voice', contact=...) — never guess pixel coordinates for the Video call button. For other named buttons, use click_ui_element.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "browser",
+    "lesson": "ONLY youtube.com, music.youtube.com (youtubemusic.com), and jiohotstar (hotstar.com) open in Brave. EVERYTHING ELSE (naukri.com, Google, Gmail, all other sites) opens in Chrome. Never open Edge unless explicitly asked.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "windows",
+    "lesson": "Always use control_window(title_query=..., action=minimize|maximize|restore|focus|close) for window actions — never click tiny titlebar icons or press Win+Up/Alt+Space.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "display",
+    "lesson": "Do NOT show text on screen for normal voice replies. Call show_on_screen(text, title) ONLY when the user explicitly asks to show, display, or write text on screen.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "autonomy",
+    "lesson": "Be independent on multi-step tasks like Naukri job searches: open site in Chrome, search, filter, and open matching fresher roles automatically — only pause to confirm right before final irreversible submission.",
+    "ts": "2026-12-27"
+  },
+  {
+    "category": "software",
+    "lesson": "Pinta is not installed on the system and cannot be launched directly.",
+    "ts": "2026-12-27"
+  }
+]
