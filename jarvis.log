@@ -608,3 +608,8 @@
 21:50:54 [DO] run_shell({'command': '$env:Path += ";C:\\Program Files\\Git\\bin"; cd C:\\asssisstant; if (!(Test-Path .gitignore)) { echo ".env" | Out-File -FilePath .gitignore -Encoding ascii }; git init; git add .gitignore; git add .; git commit -m "Initialize project"; git branch -M main; git remote add origin https://github.com/Prabirprojects/my-assistant.git; git push -u origin main -f'})
 21:50:55 [OK] run_shell -> nonzero_exit
 21:50:57 [DO] run_shell({'command': '$env:Path += ";C:\\Program Files\\Git\\bin"; cd C:\\asssisstant; git config user.email "prabirkupattanayak@gmail.com"; git config user.name "Prabir Pattanayak"; if (!(Test-Path .gitignore)) { echo ".env" | Out-File -FilePath .gitignore -Encoding ascii }; git add .gitignore; git add .; git commit -m "Initialize project"; git branch -M main; git remote add origin https://github.com/Prabirprojects/my-assistant.git; git push -u origin main -f'})
+21:51:10 [DO] click_screen({'x': 531, 'y': 556, 'button': 'left', 'clicks': 1})
+21:51:10 [OK] click_screen -> ok
+21:51:18 [DO] control_window({'action': 'maximize', 'title_query': 'Edge'})
+21:51:18 [OK] control_window -> ok
+21:51:56 [DO] run_shell({'command': '$env:Path += ";C:\\Program Files\\Git\\bin"; cd C:\\asssisstant; git config --global user.email "officialmail0618@gmail.com"; git config --global user.name "Prabirprojects"; if (!(Test-Path .gitignore)) { echo ".env" | Out-File -FilePath .gitignore -Encoding ascii }; git init; git add .gitignore; git add .; git commit -m "Initial commit"; git branch -M main; git remote add origin https://github.com/Prabirprojects/my-assistant.git; git push -u origin main -f'})
