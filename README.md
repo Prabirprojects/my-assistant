@@ -1,41 +1,107 @@
-# Cloud Voice Computer-Use Assistant (Skydive-Style, Zero UI)
+# Jarvis — Cloud-Based Voice & Screen AI Desktop Assistant (Windows)
 
-A tiny, headless Windows daemon that streams your microphone and live screen directly to **Google Gemini Live API** in the cloud — **zero local AI models, zero browser/Electron frontend, minimal RAM & disk**.
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Gemini Live API](https://img.shields.io/badge/Gemini%20Live-API-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Footprint](https://img.shields.io/badge/Local%20AI%20Models-Zero-8A2BE2)](#architecture)
 
-## What it does (just like OpenAI Skydive)
-- **Glowing Gemini floating bar** ([overlay.py](overlay.py)) — tiny always-on-top indicator pill above the taskbar (built-in `tkinter`, zero Electron/browser bloat). Pulses blue/violet while listening, bright magenta while speaking, cyan while acting, and amber when paused. Click `"Ask Jarvis anything..."` to type commands or questions directly, drag anywhere, pause/close from the pill, and view answers or `show_on_screen` text in the floating card above it.
-- **Smart browser routing** — `youtube.com`, `music.youtube.com`, and `jiohotstar` (`hotstar.com`) always open in **Brave**; **everything else** (`naukri.com`, Google, Gmail, etc.) always opens in **Chrome** (`DEFAULT_BROWSER=chrome`).
-- **Always-on voice with barge-in** — talk naturally and interrupt or steer mid-task.
-- **Live screen streaming** — sends compressed JPEG frames (≤ 1 FPS, skips unchanged frames to save bandwidth & quota) plus an instant fresh frame after every action.
-- **Full laptop control** — click, double-click, right-click, drag, scroll, Unicode-safe typing, hotkeys, app/URL launching, window switching, clipboard, and PowerShell commands.
-- **Instant safety controls**:
-  - **Move your mouse** → immediately pauses AI control and gives you back control.
-  - **Double-tap `Escape`** anywhere → pause / resume.
-  - **`Ctrl + Alt + Q`** anywhere → cleanly quit.
-  - **Destructive commands** (recursive delete, format, shutdown, `git reset --hard`, `Shift+Delete`, etc.) require your explicit verbal confirmation first.
+A lightweight, **Skydive-style real-time voice and computer-use assistant** for Windows powered entirely by the **Google Gemini Live API** in the cloud — **zero local LLMs, zero Electron/browser bloat (~57 MB venv, ~32 MB idle wake daemon)**.
 
-## Setup (takes 1 minute)
-1. Get a Gemini API key from https://aistudio.google.com/apikey
-2. Copy `.env.example` to `.env` and paste your key:
-   ```
-   GEMINI_API_KEY=your_real_key_here
-   ```
-3. **One-time wake setup (recommended):**
-   Run `powershell -ExecutionPolicy Bypass -File install_hotkey.ps1` once.
-   From then on, **Jarvis** stays armed at Windows login (zero UI, zero local AI models, zero API usage while quiet):
-   - **Press `Ctrl + Alt + Enter`** anywhere → toggle Jarvis **ON** (double high beep) / **OFF** (low beep).
-   - **Double-clap** near your mic → wakes Jarvis instantly (0 API calls; set `CLAP_COUNT=1` in `.env` for a single clap).
-   - **Say *"Hey Jarvis"*** → wakes Jarvis via fast cloud check (`gemini-3.1-flash-lite`).
-   - **Say *"go to sleep"*** / *"bye Jarvis"* → puts Jarvis right back to sleep (wake triggers stay armed).
-   - **Double-tap `Escape`** anywhere → pause / resume while Jarvis is running.
-   - **`Ctrl + Alt + Q`** → stop Jarvis immediately (wake triggers stay armed).
-   - To remove auto-start later: run `powershell -ExecutionPolicy Bypass -File uninstall_hotkey.ps1`.
-4. **Or launch manually:**
-   - **With minimal console log**: double-click [start.bat](start.bat) (or `.venv\Scripts\python.exe main.py`)
-   - **100% invisible background daemon**: double-click [run_hidden.vbs](run_hidden.vbs) (`Ctrl+Alt+Q` to exit)
+Talk naturally, interrupt mid-task, type into a sleek **glowing Gemini floating bar**, double-clap, or say **"Hey Jarvis"** to control your laptop end-to-end.
 
-## Useful options
-- **Using laptop speakers (no headphones)?** Run `start.bat --half-duplex` (or set `HALF_DUPLEX=true` in `.env`) to stop the AI from hearing its own voice.
-- **Pick a specific mic/speaker:** `.venv\Scripts\python.exe main.py --list-audio`, then set `MIC_DEVICE` / `SPEAKER_DEVICE` in `.env`.
-- **Voice-only (no screen share):** `start.bat --no-screen`
-- **Switch model:** `start.bat --model gemini-4-live` (or edit `GEMINI_LIVE_MODEL` in `.env`).
+---
+
+## Key Features
+
+- **Real-time voice with barge-in (`audio.py`)** — 16 kHz PCM16 mic streaming and 24 kHz audio playback with instant flush on interruption plus speaker-safe `HALF_DUPLEX` mode.
+- **Live screen understanding (`screen.py`)** — streams compressed JPEG frames (≤ 1 FPS) with fast thumbnail diffing and `MEDIA_RESOLUTION_HIGH` for crisp coordinate accuracy on HiDPI displays.
+- **3 always-ready wake triggers (`hotkey_daemon.py`)** — runs detached from any IDE at ~32 MB idle RAM and auto-starts on Windows login:
+  - **`Ctrl + Alt + Enter`** — toggle Jarvis ON / OFF anywhere in Windows
+  - **Double-clap** — sharp-transient DSP detector (0 API calls; set `CLAP_COUNT=1` for single clap)
+  - **"Hey Jarvis"** — local energy VAD + cloud `gemini-3.1-flash-lite` wake check (0 calls during silence)
+- **Glowing Gemini floating pill bar (`overlay.py`)** — built with Python's native `tkinter` (DPI-aware, draggable, zero extra installs):
+  - Animated blue → purple → pink gradient border showing live state (*listening / speaking / acting / paused*)
+  - Interactive `"Ask Jarvis anything..."` bar for typed commands/questions
+  - On-demand floating card (`show_on_screen`) with `Copy` & `×` buttons (never pops up on casual voice replies unless asked)
+- **Smart browser routing (`tools.py`)** — deterministic per-site router:
+  - `youtube.com`, `music.youtube.com`, `jiohotstar` (`hotstar.com`) → **Brave**
+  - Everything else (`naukri.com`, Google, Gmail, GitHub, etc.) → **Chrome**
+- **23 Desktop & Windows UI Automation tools (`tools.py`)**:
+  - Pixel-perfect clicking via built-in **Windows UI Automation** (`whatsapp_call`, `click_ui_element`)
+  - Instant Win32 window control (`control_window` — minimize, maximize, restore, focus, close by title or `.exe`)
+  - Smart app launcher (restores already-running minimized windows first, then Start Menu `.lnk`, protocols, aliases)
+  - `web_search` for Google, YouTube, YouTube Music, and Naukri fresher jobs
+  - `type_text` & `press_keys` with **`expected_window` safety guard** so text never lands in the wrong app
+  - Mouse control, Unicode-safe typing, clipboard, PowerShell `run_shell`, `go_to_sleep`
+- **Persistent self-correction memory (`memory.py`)** — learns rules from corrections in `lessons.json` (up to 50 concise rules reloaded on every start).
+- **Automatic quota failover (`assistant.py`)** — seamlessly rolls over across `gemini-4-live`, `gemini-live-1`, `gemini-3.8-live`, `gemini-3.1-flash-live-preview`, and `gemini-2.5-flash-native-audio-latest`.
+- **Skydive-style safety (`safety.py`)** — moving your mouse pauses control immediately; double-tap `Escape` pauses/resumes; `Ctrl + Alt + Q` quits; destructive PowerShell commands and hotkeys require explicit verbal confirmation.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["User (Voice / Clap / Hotkey / Text)"] --> WD["hotkey_daemon.py (~32 MB idle)"]
+    WD -->|"Ctrl+Alt+Enter / Double-Clap / Hey Jarvis"| M["main.py / assistant.py"]
+    M -->|"16 kHz PCM + 1 FPS JPEG"| GL["Gemini Live API (Cloud)"]
+    GL -->|"24 kHz Audio + Tool Calls"| M
+    M --> T["tools.py (23 Windows + UIA Tools)"]
+    M --> OV["overlay.py (Glowing Gemini Bar)"]
+    M --> MEM["memory.py (lessons.json)"]
+    T --> WIN["Windows Desktop (Apps, Brave, Chrome, WhatsApp)"]
+```
+
+---
+
+## Quick Start
+
+### 1. Clone & install
+```powershell
+git clone https://github.com/Prabirprojects/my-assistant.git
+cd my-assistant
+uv venv .venv
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+```
+*(Or use `python -m venv .venv` and `pip install -r requirements.txt`.)*
+
+### 2. Configure `.env`
+Copy `.env.example` to `.env` and add your free key from [Google AI Studio](https://aistudio.google.com/apikey):
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+DEFAULT_BROWSER=chrome
+HALF_DUPLEX=true
+OVERLAY_ENABLED=true
+```
+
+### 3. Enable auto-start wake daemon (recommended)
+```powershell
+powershell -ExecutionPolicy Bypass -File install_hotkey.ps1
+```
+Now Jarvis arms silently on every Windows reboot (~32 MB idle RAM, zero API calls while sleeping).
+
+Or run manually:
+- **With console transcripts:** `start.bat`
+- **Invisible background mode:** `run_hidden.vbs`
+- **Without floating bar:** `start.bat --no-overlay`
+- **List audio devices:** `.venv\Scripts\python.exe main.py --list-audio`
+
+---
+
+## Controls
+
+| Action | Trigger |
+|---|---|
+| Wake / Sleep Jarvis | **`Ctrl + Alt + Enter`**, **double-clap**, ***"Hey Jarvis"***, or say ***"go to sleep"*** |
+| Pause / Resume | **Double-tap `Escape`** or click `⏸` on the pill bar |
+| Take back control | Move your physical mouse |
+| Hard stop Jarvis | **`Ctrl + Alt + Q`** (wake daemon stays armed) |
+| Disable auto-start | `powershell -ExecutionPolicy Bypass -File uninstall_hotkey.ps1` |
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE). Built by [Prabir kumar Pattanayak](https://github.com/Prabirprojects).
