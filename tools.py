@@ -16,7 +16,8 @@ import pyautogui
 from google.genai import types
 
 from config import Config
-from memory import LessonMemory
+from memory import LessonMemory, UserMemory
+from outreach import draft_cold_emails, find_recruiter_emails, send_outreach_batch
 from safety import (
     SafetyController,
     check_dangerous_hotkey,
@@ -24,6 +25,9 @@ from safety import (
     get_cursor_pos,
 )
 from screen import ScreenCapture
+from uia_worker import PersistentUIAWorker
+
+_UIA_WORKER = PersistentUIAWorker()
 
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.0
@@ -39,6 +43,15 @@ _WM_CLOSE = 0x0010
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _VK_MENU = 0x12
 _KEYEVENTF_KEYUP = 0x0002
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_MEDIA_KEYS: dict[str, int] = {
+    "play_pause": 0xB3,   # VK_MEDIA_PLAY_PAUSE
+    "next": 0xB0,         # VK_MEDIA_NEXT_TRACK
+    "prev": 0xB1,         # VK_MEDIA_PREV_TRACK
+    "mute": 0xAD,         # VK_VOLUME_MUTE
+    "vol_down": 0xAE,     # VK_VOLUME_DOWN
+    "vol_up": 0xAF,       # VK_VOLUME_UP
+}
 
 _user32 = ctypes.windll.user32
 _kernel32 = ctypes.windll.kernel32
@@ -399,7 +412,6 @@ _SITE_ALIASES: dict[str, str] = {
     "github.com": "https://github.com",
     "linkedin": "https://www.linkedin.com",
     "linkedin.com": "https://www.linkedin.com",
-    "chatgpt": "https://chatgpt.com",
     "chatgpt.com": "https://chatgpt.com",
 }
 
@@ -442,24 +454,48 @@ def _normalize_url(target: str) -> str | None:
     return None
 
 
-def _open_target(target: str, browser: str = "", default_browser: str = "chrome") -> dict[str, Any]:
+def _launch_start_app(app_name: str) -> dict[str, Any] | None:
+    """Launch any installed Windows / Microsoft Store / UWP app via persistent UIA worker."""
+    return _UIA_WORKER.launch_start_app(app_name)
+
+
+def _open_target(
+    target: str,
+    browser: str = "",
+    default_browser: str = "chrome",
+    chrome_profile: str = "",
+) -> dict[str, Any]:
     t = target.strip()
     tl = t.lower()
-    url = _normalize_url(t)
-    is_protocol = (url is None) and ":" in tl and not (len(t) >= 2 and t[1] == ":") and " " not in t.split(":", 1)[0]
+    explicit_url = tl.startswith(("http://", "https://")) or (
+        " " not in t and "." in t and not os.path.exists(t)
+        and not tl.endswith((".exe", ".lnk", ".bat", ".cmd", ".ps1", ".py", ".txt", ".pdf", ".docx", ".xlsx", ".png", ".jpg"))
+    )
+    is_protocol = (not explicit_url) and ":" in tl and not (len(t) >= 2 and t[1] == ":") and " " not in t.split(":", 1)[0]
     is_path = os.path.exists(t)
 
-    # 1. URLs: YouTube / YouTube Music / JioHotstar -> Brave; EVERYTHING else -> Chrome (or explicit override)
-    if url is not None:
+    # 1. Explicit URL or bare domain (e.g. "naukri.com", "chatgpt.com", "https://...") -> browser router
+    if explicit_url:
+        url = _normalize_url(t) or ("https://" + t)
         chosen = _pick_browser_for_url(url, requested_browser=browser, default_browser=default_browser)
         exe = _find_browser_exe(chosen) or _find_browser_exe("chrome") or _find_browser_exe("brave")
         if exe:
-            subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return {"status": "ok", "opened": url, "browser": os.path.basename(exe).lower(), "method": "browser_exe"}
+            cmd = [exe]
+            if os.path.basename(exe).lower() == "chrome.exe" and chrome_profile:
+                cmd.append(f"--profile-directory={chrome_profile}")
+            cmd.append(url)
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {
+                "status": "ok",
+                "opened": url,
+                "browser": os.path.basename(exe).lower(),
+                "profile": chrome_profile if os.path.basename(exe).lower() == "chrome.exe" and chrome_profile else "",
+                "method": "browser_exe",
+            }
         os.startfile(url)  # type: ignore[attr-defined]
         return {"status": "ok", "opened": url, "browser": "system_default", "method": "startfile"}
 
-    # 2. If it's an app name that is ALREADY running (even minimized!), restore & focus it immediately!
+    # 2. Installed/running desktop app ALWAYS wins over web aliases (e.g. "ChatGPT" -> chatgpt.exe, NOT Chrome!)
     if not is_protocol and not is_path:
         res = _control_window_by_query(t, "focus")
         if res.get("status") in {"ok", "focus_blocked"}:
@@ -469,7 +505,10 @@ def _open_target(target: str, browser: str = "", default_browser: str = "chrome"
     if not is_path:
         b_exe = _find_browser_exe(tl)
         if b_exe:
-            subprocess.Popen([b_exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cmd = [b_exe]
+            if os.path.basename(b_exe).lower() == "chrome.exe" and chrome_profile:
+                cmd.append(f"--profile-directory={chrome_profile}")
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"status": "ok", "opened": t, "method": "browser_exe"}
 
     # 4. Known app protocol/alias
@@ -481,7 +520,7 @@ def _open_target(target: str, browser: str = "", default_browser: str = "chrome"
         except OSError:
             pass
 
-    # 5. Start Menu shortcut lookup (finds Antigravity, Spotify, Discord, etc.)
+    # 5. Start Menu shortcut lookup (finds Antigravity, VS Code, Spotify, etc.)
     if not is_protocol and not is_path:
         lnk = _find_start_menu_shortcut(t)
         if lnk:
@@ -491,7 +530,26 @@ def _open_target(target: str, browser: str = "", default_browser: str = "chrome"
             except OSError:
                 pass
 
-    # 6. Direct os.startfile (protocols, files, folders, PATH apps)
+    # 6. Any Windows / Microsoft Store / UWP app via Get-StartApps (finds ChatGPT, WhatsApp, Camera, etc.)
+    if not is_protocol and not is_path:
+        uwp = _launch_start_app(t)
+        if uwp:
+            return uwp
+
+    # 7. Site alias fallback ONLY when no desktop app matched (e.g. "youtube music", "jiohotstar")
+    site_url = _SITE_ALIASES.get(tl)
+    if site_url:
+        chosen = _pick_browser_for_url(site_url, requested_browser=browser, default_browser=default_browser)
+        exe = _find_browser_exe(chosen) or _find_browser_exe("chrome") or _find_browser_exe("brave")
+        if exe:
+            cmd = [exe]
+            if os.path.basename(exe).lower() == "chrome.exe" and chrome_profile:
+                cmd.append(f"--profile-directory={chrome_profile}")
+            cmd.append(site_url)
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"status": "ok", "opened": site_url, "browser": os.path.basename(exe).lower(), "method": "site_alias"}
+
+    # 8. Direct os.startfile (protocols, files, folders, PATH apps)
     try:
         os.startfile(t)  # type: ignore[attr-defined]
         return {"status": "ok", "opened": t, "method": "startfile"}
@@ -508,91 +566,8 @@ def _find_ui_element_rect(
     window_query: str = "",
     control_type: str = "any",
 ) -> dict[str, Any]:
-    """Find an exact UI element bounding box via built-in Windows UI Automation."""
-    safe_name = name.replace("'", "''").strip()
-    safe_win = window_query.replace("'", "''").strip()
-    ct_map = {
-        "button": "Button",
-        "listitem": "ListItem",
-        "menuitem": "MenuItem",
-        "hyperlink": "Hyperlink",
-        "link": "Hyperlink",
-        "edit": "Edit",
-        "tabitem": "TabItem",
-        "text": "Text",
-    }
-    ct_name = ct_map.get(control_type.strip().lower(), "")
-    ps_script = f"""
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$targetName = '{safe_name}'
-$winQuery = '{safe_win}'
-$ctName = '{ct_name}'
-$allWins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-$candidates = @()
-for ($i = 0; $i -lt $allWins.Count; $i++) {{
-    $w = $allWins.Item($i)
-    $wn = $w.Current.Name
-    if (-not $winQuery -or ($wn -like "*$winQuery*")) {{
-        $candidates += $w
-    }}
-}}
-# If searching WhatsApp, prefer Chrome_WidgetWin_1 (WebView2) where actual chat buttons live
-if ($winQuery -match 'whatsapp') {{
-    $candidates = @($candidates | Sort-Object {{ if ($_.Current.ClassName -eq 'Chrome_WidgetWin_1') {{ 0 }} else {{ 1 }} }})
-}}
-if ($ctName) {{
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::$ctName)
-}} else {{
-    $cond = [System.Windows.Automation.Condition]::TrueCondition
-}}
-$exact = $null
-$partial = $null
-foreach ($w in $candidates) {{
-    $els = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    for ($j = 0; $j -lt $els.Count; $j++) {{
-        $el = $els.Item($j)
-        $en = $el.Current.Name
-        if (-not $en) {{ continue }}
-        $r = $el.Current.BoundingRectangle
-        if ($r.Width -le 0 -or $r.Height -le 0 -or [double]::IsInfinity($r.X)) {{ continue }}
-        if ($en -ieq $targetName) {{
-            $exact = "$en|$([int]$r.X)|$([int]$r.Y)|$([int]$r.Width)|$([int]$r.Height)|$($w.Current.Name)"
-            break
-        }}
-        if (-not $partial -and ($en -like "*$targetName*")) {{
-            $partial = "$en|$([int]$r.X)|$([int]$r.Y)|$([int]$r.Width)|$([int]$r.Height)|$($w.Current.Name)"
-        }}
-    }}
-    if ($exact) {{ break }}
-}}
-if ($exact) {{ Write-Output "OK|$exact" }}
-elseif ($partial) {{ Write-Output "OK|$partial" }}
-else {{ Write-Output "NOT_FOUND" }}
-"""
-    try:
-        proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        out = (proc.stdout or "").strip().splitlines()
-        last = out[-1].strip() if out else ""
-        if last.startswith("OK|"):
-            _ok, el_name, x, y, w, h, win_name = last.split("|", 6)
-            xi, yi, wi, hi = int(x), int(y), int(w), int(h)
-            return {
-                "status": "ok",
-                "name": el_name,
-                "window": win_name,
-                "cx": xi + wi // 2,
-                "cy": yi + hi // 2,
-                "rect": [xi, yi, wi, hi],
-            }
-        return {"status": "not_found", "name": name, "window_query": window_query}
-    except Exception as exc:
-        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    """Find the best visible, clickable UI element via the persistent silent UIA worker."""
+    return _UIA_WORKER.find_element(name=name, window_query=window_query, control_type=control_type)
 
 
 def _normalize_key(key: str) -> str:
@@ -775,7 +750,7 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
         types.FunctionDeclaration(
             name="web_search",
             description=(
-                "ALWAYS use this for Google, YouTube, YouTube Music, Naukri jobs, or movie searches instead of type_text! "
+                "ALWAYS use this for Google, YouTube, YouTube Music, JioHotstar, or Naukri jobs searches instead of type_text! "
                 "Automatically routes YouTube/YouTube Music/JioHotstar to Brave, and everything else (Google, Naukri, etc.) to Chrome."
             ),
             behavior="BLOCKING",
@@ -783,7 +758,7 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Search query text"},
-                    "site": {"type": "string", "enum": ["google", "youtube", "youtube_music", "naukri"]},
+                    "site": {"type": "string", "enum": ["google", "youtube", "youtube_music", "jiohotstar", "naukri"]},
                     "experience_years": {
                         "type": "integer",
                         "description": "Optional for site='naukri' (e.g. 0 for fresher)",
@@ -795,6 +770,53 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
                 },
                 "required": ["query"],
             },
+        ),
+        types.FunctionDeclaration(
+            name="media_control",
+            description=(
+                "Control media playback instantly (JioHotstar, YouTube, YouTube Music, VLC, Spotify): "
+                "play_pause, next, prev, mute, vol_up, vol_down, or fullscreen."
+            ),
+            behavior="BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["play_pause", "next", "prev", "mute", "vol_up", "vol_down", "fullscreen"],
+                    },
+                },
+                "required": ["action"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="highlight_area",
+            description=(
+                "Skydive GUIDE MODE: draw a glowing click-through highlight box and label directly on the user's screen "
+                "to show WHERE to click without taking over their mouse! "
+                "Provide either name (+ optional window_query) for exact UI Automation bounds, OR normalized x,y,width,height (0..1000)."
+            ),
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string", "description": "Short guidance label, e.g. 'Click Apply here'"},
+                    "name": {"type": "string", "description": "Optional UI element name to auto-locate via UI Automation"},
+                    "window_query": {"type": "string", "description": "Optional window title substring"},
+                    "x": {"type": "number", "description": "Normalized center X (0..1000) if name not given"},
+                    "y": {"type": "number", "description": "Normalized center Y (0..1000) if name not given"},
+                    "width": {"type": "number", "description": "Normalized width (default 90)"},
+                    "height": {"type": "number", "description": "Normalized height (default 55)"},
+                    "duration_sec": {"type": "number", "description": "Auto-hide seconds (default 6)"},
+                },
+                "required": ["label"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="clear_annotations",
+            description="Clear any active Skydive highlight box/annotation from the screen.",
+            behavior="NON_BLOCKING",
+            parameters={"type": "object", "properties": {}},
         ),
         types.FunctionDeclaration(
             name="show_on_screen",
@@ -829,6 +851,46 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
                     },
                 },
                 "required": ["target"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="remember_fact",
+            description=(
+                "Permanently store ANY fact, preference, name, email, resume path, contact, project detail, or instruction "
+                "the user shares (saved to user_memory.json and loaded automatically on every future session)."
+            ),
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Short label, e.g. 'resume_path', 'best_friend', 'target_city'"},
+                    "value": {"type": "string", "description": "Exact information to remember"},
+                },
+                "required": ["key", "value"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="recall_facts",
+            description="Search stored personal facts about the user (leave query blank to view all stored facts).",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Optional search keyword"},
+                },
+                "required": [],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="forget_fact",
+            description="Delete a stored personal fact by key when the user asks you to forget it.",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                },
+                "required": ["key"],
             },
         ),
         types.FunctionDeclaration(
@@ -949,6 +1011,82 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
             },
         ),
         types.FunctionDeclaration(
+            name="find_recruiter_emails",
+            description=(
+                "Search public career/hiring web pages for recruiter email addresses matching a job domain "
+                "(e.g. 'Manual Test Engineer fresher Bangalore') or explicit company URLs. Saves deduplicated leads to outreach_leads.csv."
+            ),
+            behavior="BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "domain_query": {"type": "string", "description": "Job domain/role/location query"},
+                    "urls": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional explicit public company career URLs to scan",
+                    },
+                    "max_results": {"type": "integer", "description": "Max new leads to collect (default 25, max 100)"},
+                },
+                "required": ["domain_query"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="open_gmail_compose",
+            description=(
+                "Open a pre-filled Gmail compose tab directly in Chrome using the user's pinned Prabir account "
+                "(prabirkupattanayak@gmail.com, Profile 2) — works with zero App Password! "
+                "Always review recipient/subject/body and confirm with the user before clicking Send."
+            ),
+            behavior="BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address"},
+                    "subject": {"type": "string", "description": "Email subject"},
+                    "body": {"type": "string", "description": "Email body text"},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="draft_cold_emails",
+            description=(
+                "Generate personalized cold-email drafts into outreach_drafts.csv from unsent recruiter leads. "
+                "Supports {company}, {domain}, and {role} placeholders. Always draft & preview before sending!"
+            ),
+            behavior="BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "subject_template": {"type": "string", "description": "Email subject (supports {company}, {role})"},
+                    "body_template": {"type": "string", "description": "Personalized email body (supports {company}, {domain}, {role})"},
+                    "role": {"type": "string", "description": "Target role title"},
+                    "limit": {"type": "integer", "description": "Max drafts per batch (1..25, default 20)"},
+                },
+                "required": ["subject_template", "body_template"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="send_outreach_batch",
+            description=(
+                "Send drafted recruiter emails via Gmail SMTP SSL (requires GMAIL_ADDRESS + GMAIL_APP_PASSWORD in .env). "
+                "Capped at 25 per batch to protect the user's Gmail account from spam flags. "
+                "ALWAYS call with confirmed=false first to preview, then ask user explicitly before confirmed=true!"
+            ),
+            behavior="BLOCKING",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "confirmed": {"type": "boolean", "description": "Set true ONLY after explicit user confirmation"},
+                    "max_send": {"type": "integer", "description": "Max emails to send in this batch (1..25)"},
+                    "delay_sec": {"type": "number", "description": "Seconds between emails (min 2, default 4)"},
+                    "resume_path": {"type": "string", "description": "Optional path to PDF resume attachment"},
+                },
+                "required": [],
+            },
+        ),
+        types.FunctionDeclaration(
             name="go_to_sleep",
             description=(
                 "Put Jarvis back to sleep when the user says 'go to sleep', 'bye Jarvis', 'stop listening', "
@@ -994,20 +1132,63 @@ class ToolExecutor:
         screen: ScreenCapture,
         safety: SafetyController,
         memory: LessonMemory | None = None,
+        facts: UserMemory | None = None,
         push_fresh_frame: Callable[[], Awaitable[bool]],
         log: Callable[[str], None],
         show_text: Callable[[str, str], None] | None = None,
+        show_ripple: Callable[[int, int], None] | None = None,
+        show_highlight: Callable[[int, int, int, int, str, float], None] | None = None,
+        clear_highlight: Callable[[], None] | None = None,
     ) -> None:
         self.config = config
         self.screen = screen
         self.safety = safety
         self.memory = memory or LessonMemory()
+        self.facts = facts or UserMemory()
         self._push_fresh_frame = push_fresh_frame
         self._log = log
         self._show_text = show_text
+        self._show_ripple = show_ripple
+        self._show_highlight = show_highlight
+        self._clear_highlight = clear_highlight
+        # Anti-loop guard: remember recent failed (tool, args_sig) so Jarvis never repeats a broken action
+        self._failed_sigs: dict[str, int] = {}
 
     async def execute(self, name: str, args: dict[str, Any], epoch: int) -> dict[str, Any]:
-        # Always allow verbal pause/resume, memory updates, display & read-only queries
+        # Always allow verbal pause/resume, memory updates, guide annotations, display & read-only queries
+        if name == "clear_annotations":
+            if self._clear_highlight:
+                self._clear_highlight()
+            return {"status": "ok"}
+        if name == "highlight_area":
+            if not self._show_highlight:
+                return {"status": "ok", "shown": False, "note": "Overlay disabled."}
+            label = str(args.get("label", "Here")).strip()
+            dur = max(1.5, min(30.0, float(args.get("duration_sec", 6.0))))
+            el_name = str(args.get("name", "")).strip()
+            if el_name:
+                found = await asyncio.to_thread(
+                    _find_ui_element_rect, el_name, str(args.get("window_query", "")), "any"
+                )
+                if found.get("status") == "ok":
+                    rx, ry, rw, rh = found["rect"]
+                    self._show_highlight(rx, ry, rw, rh, label, dur)
+                    return {"status": "ok", "highlighted": found["name"], "rect": found["rect"]}
+            cx_n = float(args.get("x", 500))
+            cy_n = float(args.get("y", 500))
+            wn = float(args.get("width", 90))
+            hn = float(args.get("height", 55))
+            px, py = self.screen.to_screen_coords(cx_n, cy_n)
+            pw = max(40, int(round((wn / 1000.0) * self.screen.info.width)))
+            ph = max(30, int(round((hn / 1000.0) * self.screen.info.height)))
+            self._show_highlight(px - pw // 2, py - ph // 2, pw, ph, label, dur)
+            return {"status": "ok", "highlighted_rect": [px - pw // 2, py - ph // 2, pw, ph]}
+        if name == "remember_fact":
+            return self.facts.remember(str(args.get("key", "")), str(args.get("value", "")))
+        if name == "recall_facts":
+            return self.facts.recall(str(args.get("query", "")))
+        if name == "forget_fact":
+            return self.facts.forget(str(args.get("key", "")))
         if name == "show_on_screen":
             txt = str(args.get("text", "")).strip()
             title = str(args.get("title", "Jarvis")).strip() or "Jarvis"
@@ -1059,10 +1240,20 @@ class ToolExecutor:
                 await self._push_fresh_frame()
                 return {"status": "ok", "waited": secs, "active_window": _get_active_window_title()}
 
-            result = await asyncio.to_thread(self._execute_sync, name, args)
+            # Anti-loop guard: stop repeating the exact same failing call blindly
+            sig = f"{name}:{sorted(args.items())}"
+            if name not in {"refresh_screen", "wait_seconds", "list_windows", "read_clipboard", "recall_facts"}:
+                if self._failed_sigs.get(sig, 0) >= 2:
+                    return {
+                        "status": "loop_blocked",
+                        "message": (
+                            f"Blocked repeating failing call '{name}' with identical arguments. "
+                            "Choose a DIFFERENT approach and call remember_lesson so you never repeat it!"
+                        ),
+                    }
 
-            # Immediately show the AI the updated screen after visual/state-changing actions
-            if name in {
+            # Closed-loop Skydive verification: detect if a visual action actually changed the screen
+            _verify_screen_actions = {
                 "click_screen",
                 "click_ui_element",
                 "whatsapp_call",
@@ -1074,10 +1265,53 @@ class ToolExecutor:
                 "web_search",
                 "focus_window",
                 "control_window",
-            }:
-                await asyncio.sleep(0.05 if name == "control_window" else (0.10 if name in {"open_app_or_url", "web_search"} else 0.08))
+            }
+            before_thumb = None
+            if name in _verify_screen_actions and self.config.screen_enabled and not self.safety.paused:
+                before_thumb = self.screen._last_thumb.copy() if self.screen._last_thumb is not None else None
+
+            result = await asyncio.to_thread(self._execute_sync, name, args)
+
+            if isinstance(result, dict):
+                # Flash Skydive click-ripple ring at exact pixel location for click actions
+                if self._show_ripple and result.get("status") == "ok" and "clicked_px" in result:
+                    cx, cy = result["clicked_px"]
+                    self._show_ripple(int(cx), int(cy))
+                st = str(result.get("status", ""))
+                if st in {"error", "not_found", "button_not_found", "contact_not_found", "wrong_window"}:
+                    self._failed_sigs[sig] = self._failed_sigs.get(sig, 0) + 1
+                elif st == "ok" and sig in self._failed_sigs:
+                    self._failed_sigs.pop(sig, None)
+
+            # Immediately show the AI the updated screen after visual/state-changing actions
+            if name in _verify_screen_actions:
+                await asyncio.sleep(0.04 if name == "control_window" else (0.10 if name in {"open_app_or_url", "web_search"} else 0.05))
                 if self.config.screen_enabled and not self.safety.paused:
                     await self._push_fresh_frame()
+                    if isinstance(result, dict) and before_thumb is not None and self.screen._last_thumb is not None:
+                        from PIL import ImageChops
+                        diff_px = sum(ImageChops.difference(before_thumb, self.screen._last_thumb).histogram()[10:])
+                        changed = diff_px >= 6
+                        result["screen_changed"] = changed
+                        # Closed-loop fallback: if wheel scroll didn't visibly move the page, try PageDown/PageUp!
+                        if name == "scroll_screen" and not changed and result.get("status") == "ok":
+                            direction = str(args.get("direction", "")).lower()
+                            if direction in {"down", "up"}:
+                                key = "pagedown" if direction == "down" else "pageup"
+                                pyautogui.press(key)
+                                await asyncio.sleep(0.12)
+                                await self._push_fresh_frame()
+                                if self.screen._last_thumb is not None:
+                                    diff_px2 = sum(ImageChops.difference(before_thumb, self.screen._last_thumb).histogram()[10:])
+                                    changed = diff_px2 >= 6
+                                    result["screen_changed"] = changed
+                                    result["fallback_key"] = key
+                            if not changed:
+                                result["status"] = "no_change"
+                                result["message"] = (
+                                    f"Screen did NOT move when scrolling {direction} (already at edge, or window is not scrollable). "
+                                    "Do NOT claim you scrolled!"
+                                )
                 if isinstance(result, dict) and "active_window" not in result:
                     result["active_window"] = _get_active_window_title()
             return result
@@ -1100,8 +1334,8 @@ class ToolExecutor:
                 return found
             px, py = found["cx"], found["cy"]
             self.safety.mark_ai_move_start()
-            pyautogui.moveTo(px, py, duration=0.0)
-            time.sleep(0.03)
+            pyautogui.moveTo(px, py, duration=0.11, tween=pyautogui.easeOutQuad)
+            time.sleep(0.015)
             pyautogui.click(px, py, clicks=1, button="left")
             self.safety.mark_ai_cursor(px, py)
             return {
@@ -1114,39 +1348,62 @@ class ToolExecutor:
         if name == "whatsapp_call":
             call_type = str(args.get("call_type", "video")).strip().lower()
             contact = str(args.get("contact", "")).strip()
-            # Ensure WhatsApp is focused
+            # Ensure WhatsApp is focused (or launched if closed)
             wa_res = _control_window_by_query("whatsapp", "focus")
             if wa_res.get("status") == "not_found":
-                _open_target("whatsapp:", default_browser=self.config.default_browser)
-                time.sleep(1.0)
+                _open_target("whatsapp:", default_browser=self.config.default_browser, chrome_profile=self.config.chrome_profile)
+                time.sleep(1.2)
+                _control_window_by_query("whatsapp", "focus")
             if contact:
-                # Try clicking matching chat item directly via UIA
+                # 1. Fast check if contact chat is already visible on screen
                 c_found = _find_ui_element_rect(contact, window_query="WhatsApp", control_type="any")
                 if c_found.get("status") == "ok":
                     self.safety.mark_ai_move_start()
                     pyautogui.moveTo(c_found["cx"], c_found["cy"], duration=0.0)
-                    time.sleep(0.03)
+                    time.sleep(0.02)
                     pyautogui.click(c_found["cx"], c_found["cy"], clicks=1, button="left")
                     self.safety.mark_ai_cursor(c_found["cx"], c_found["cy"])
-                    time.sleep(0.35)
+                    time.sleep(0.25)
                 else:
-                    return {
-                        "status": "contact_not_found",
-                        "contact": contact,
-                        "message": f"Could not find chat '{contact}' in WhatsApp. Open the chat first or click it on screen.",
-                    }
+                    # 2. Not visible: use WhatsApp's instant Ctrl+F search -> select top matching chat!
+                    prev_clip = _read_clipboard_text()
+                    _write_clipboard_text(contact)
+                    pyautogui.hotkey("ctrl", "f")
+                    time.sleep(0.12)
+                    pyautogui.hotkey("ctrl", "a")
+                    pyautogui.hotkey("ctrl", "v")
+                    time.sleep(0.45)
+                    _write_clipboard_text(prev_clip)
+                    # Try clicking exact match from search results first, else ArrowDown+Enter
+                    c_found2 = _find_ui_element_rect(contact, window_query="WhatsApp", control_type="any")
+                    if c_found2.get("status") == "ok":
+                        self.safety.mark_ai_move_start()
+                        pyautogui.moveTo(c_found2["cx"], c_found2["cy"], duration=0.0)
+                        time.sleep(0.02)
+                        pyautogui.click(c_found2["cx"], c_found2["cy"], clicks=1, button="left")
+                        self.safety.mark_ai_cursor(c_found2["cx"], c_found2["cy"])
+                    else:
+                        pyautogui.press("down")
+                        time.sleep(0.05)
+                        pyautogui.press("enter")
+                    time.sleep(0.30)
+
             btn_label = "Video call" if call_type == "video" else "Voice call"
             found = _find_ui_element_rect(btn_label, window_query="WhatsApp", control_type="Button")
+            if found.get("status") != "ok":
+                time.sleep(0.30)
+                found = _find_ui_element_rect(btn_label, window_query="WhatsApp", control_type="Button")
             if found.get("status") != "ok":
                 return {
                     "status": "button_not_found",
                     "button": btn_label,
-                    "message": f"Make sure a chat is open in WhatsApp before calling '{btn_label}'.",
+                    "contact": contact,
+                    "message": f"Chat did not expose '{btn_label}'. Verify the chat is open and try again.",
                 }
             px, py = found["cx"], found["cy"]
             self.safety.mark_ai_move_start()
             pyautogui.moveTo(px, py, duration=0.0)
-            time.sleep(0.03)
+            time.sleep(0.02)
             pyautogui.click(px, py, clicks=1, button="left")
             self.safety.mark_ai_cursor(px, py)
             return {
@@ -1162,10 +1419,10 @@ class ToolExecutor:
             button = str(args.get("button", "left")).lower()
             clicks = max(1, min(3, int(args.get("clicks", 1))))
             self.safety.mark_ai_move_start()
-            # Move first with brief settle so Electron/UWP rows (e.g. WhatsApp) hit-test reliably
-            pyautogui.moveTo(px, py, duration=0.0)
-            time.sleep(0.025)
-            pyautogui.click(px, py, clicks=clicks, interval=0.03, button=button)
+            # Visible Skydive-style smooth cursor glide + settle so Electron/UWP rows hit-test reliably
+            pyautogui.moveTo(px, py, duration=0.11, tween=pyautogui.easeOutQuad)
+            time.sleep(0.015)
+            pyautogui.click(px, py, clicks=clicks, interval=0.02, button=button)
             self.safety.mark_ai_cursor(px, py)
             return {
                 "status": "ok",
@@ -1178,7 +1435,7 @@ class ToolExecutor:
         if name == "move_mouse":
             px, py = self.screen.to_screen_coords(args["x"], args["y"])
             self.safety.mark_ai_move_start()
-            pyautogui.moveTo(px, py, duration=0.0)
+            pyautogui.moveTo(px, py, duration=0.20, tween=pyautogui.easeOutQuad)
             self.safety.mark_ai_cursor(px, py)
             return {"status": "ok", "moved_px": [px, py]}
 
@@ -1187,31 +1444,52 @@ class ToolExecutor:
             ex, ey = self.screen.to_screen_coords(args["end_x"], args["end_y"])
             button = str(args.get("button", "left")).lower()
             self.safety.mark_ai_move_start()
-            pyautogui.moveTo(sx, sy, duration=0.0)
-            pyautogui.dragTo(ex, ey, duration=0.09, button=button)
+            pyautogui.moveTo(sx, sy, duration=0.14, tween=pyautogui.easeOutQuad)
+            pyautogui.dragTo(ex, ey, duration=0.22, button=button)
             self.safety.mark_ai_cursor(ex, ey)
-            return {"status": "ok", "from_px": [sx, sy], "to_px": [ex, ey]}
+            return {"status": "ok", "from_px": [sx, sy], "to_px": [ex, ey], "clicked_px": [ex, ey]}
 
         if name == "scroll_screen":
             direction = str(args["direction"]).lower()
-            amount = max(1, min(20, int(args.get("amount", 5))))
+            amount = max(1, min(20, int(args.get("amount", 6))))
+            # Always move visibly to target (x,y) OR active window center so we never scroll dead space/taskbar!
             if "x" in args and "y" in args:
                 px, py = self.screen.to_screen_coords(args["x"], args["y"])
-                self.safety.mark_ai_move_start()
-                pyautogui.moveTo(px, py, duration=0.0)
-                self.safety.mark_ai_cursor(px, py)
-            steps = amount * 120
+            else:
+                fg = _user32.GetForegroundWindow()
+                r = wintypes.RECT()
+                if fg and _user32.GetWindowRect(fg, ctypes.byref(r)) and (r.right - r.left) > 200 and (r.bottom - r.top) > 200:
+                    px = max(self.screen.info.left + 80, min(self.screen.info.left + self.screen.info.width - 80, (r.left + r.right) // 2))
+                    py = max(self.screen.info.top + 160, min(self.screen.info.top + self.screen.info.height - 120, (r.top + r.bottom) // 2))
+                else:
+                    px, py = self.screen.to_screen_coords(500, 520)
+            self.safety.mark_ai_move_start()
+            pyautogui.moveTo(px, py, duration=0.14, tween=pyautogui.easeOutQuad)
+            self.safety.mark_ai_cursor(px, py)
+            if self._show_ripple:
+                self._show_ripple(px, py)
+            # Send real incremental Win32 WHEEL_DELTA (120) ticks for smooth scrolling in Chrome/Brave/Electron/Windows
+            MOUSEEVENTF_WHEEL = 0x0800
+            MOUSEEVENTF_HWHEEL = 0x1000
             if direction == "up":
-                pyautogui.scroll(steps)
+                for _ in range(amount):
+                    _user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, 120, 0)
+                    time.sleep(0.010)
             elif direction == "down":
-                pyautogui.scroll(-steps)
+                for _ in range(amount):
+                    _user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, ctypes.c_uint32(-120).value, 0)
+                    time.sleep(0.010)
             elif direction == "right":
-                pyautogui.hscroll(steps)
+                for _ in range(amount):
+                    _user32.mouse_event(MOUSEEVENTF_HWHEEL, 0, 0, 120, 0)
+                    time.sleep(0.010)
             elif direction == "left":
-                pyautogui.hscroll(-steps)
+                for _ in range(amount):
+                    _user32.mouse_event(MOUSEEVENTF_HWHEEL, 0, 0, ctypes.c_uint32(-120).value, 0)
+                    time.sleep(0.010)
             else:
                 return {"status": "error", "error": f"Unknown direction: {direction}"}
-            return {"status": "ok", "direction": direction, "amount": amount}
+            return {"status": "ok", "direction": direction, "amount": amount, "scrolled_at_px": [px, py]}
 
         if name == "type_text":
             expected = str(args.get("expected_window", "")).strip()
@@ -1269,6 +1547,40 @@ class ToolExecutor:
                 pyautogui.hotkey(*norm_keys)
             return {"status": "ok", "keys": norm_keys}
 
+        if name == "media_control":
+            action = str(args.get("action", "play_pause")).strip().lower()
+            if action == "fullscreen":
+                pyautogui.press("f")
+                return {"status": "ok", "action": action}
+            vk = _MEDIA_KEYS.get(action)
+            if not vk:
+                return {"status": "error", "error": f"Unknown media action: {action}"}
+            repeats = 3 if action in {"vol_up", "vol_down"} else 1
+            for _ in range(repeats):
+                _user32.keybd_event(vk, 0, 0, 0)
+                _user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
+            return {"status": "ok", "action": action}
+
+        if name == "open_gmail_compose":
+            to_addr = str(args["to"]).strip()
+            subj = str(args["subject"]).strip()
+            body = str(args["body"]).strip()
+            authuser = self.config.gmail_address or "prabirkupattanayak@gmail.com"
+            params = urllib.parse.urlencode(
+                {"view": "cm", "fs": "1", "authuser": authuser, "to": to_addr, "su": subj, "body": body},
+                quote_via=urllib.parse.quote,
+            )
+            url = f"https://mail.google.com/mail/?{params}"
+            res = _open_target(
+                url,
+                browser="chrome",
+                default_browser="chrome",
+                chrome_profile=self.config.chrome_profile,
+            )
+            time.sleep(0.35)
+            res.update({"to": to_addr, "account": authuser, "active_window": _get_active_window_title()})
+            return res
+
         if name == "web_search":
             query = str(args["query"]).strip()
             if not query:
@@ -1280,6 +1592,8 @@ class ToolExecutor:
                 url = f"https://www.youtube.com/results?search_query={encoded}"
             elif site == "youtube_music":
                 url = f"https://music.youtube.com/search?q={encoded}"
+            elif site in {"jiohotstar", "hotstar"}:
+                url = f"https://www.hotstar.com/in/explore?search_query={encoded}"
             elif site == "naukri":
                 slug = "-".join(ch for ch in query.lower().split() if ch)
                 slug = "".join(c if c.isalnum() or c == "-" else "-" for c in slug).strip("-")
@@ -1291,7 +1605,12 @@ class ToolExecutor:
                     url += "&experience=0"
             else:
                 url = f"https://www.google.com/search?q={encoded}"
-            res = _open_target(url, browser=requested_browser, default_browser=self.config.default_browser)
+            res = _open_target(
+                url,
+                browser=requested_browser,
+                default_browser=self.config.default_browser,
+                chrome_profile=self.config.chrome_profile,
+            )
             time.sleep(0.25)
             res.update({"url": url, "active_window": _get_active_window_title()})
             return res
@@ -1301,7 +1620,12 @@ class ToolExecutor:
             browser = str(args.get("browser", "")).strip().lower()
             if not target:
                 return {"status": "error", "error": "Empty target."}
-            res = _open_target(target, browser=browser, default_browser=self.config.default_browser)
+            res = _open_target(
+                target,
+                browser=browser,
+                default_browser=self.config.default_browser,
+                chrome_profile=self.config.chrome_profile,
+            )
             if res.get("method") != "restored_existing_window":
                 time.sleep(0.25)
             res["active_window"] = _get_active_window_title()
@@ -1309,6 +1633,29 @@ class ToolExecutor:
 
         if name == "control_window":
             return _control_window_by_query(str(args["title_query"]), str(args["action"]))
+
+        if name == "find_recruiter_emails":
+            return find_recruiter_emails(
+                str(args.get("domain_query", "")),
+                urls=args.get("urls"),
+                max_results=int(args.get("max_results", 25)),
+            )
+
+        if name == "draft_cold_emails":
+            return draft_cold_emails(
+                str(args.get("subject_template", "")),
+                str(args.get("body_template", "")),
+                role=str(args.get("role", "")),
+                limit=int(args.get("limit", 20)),
+            )
+
+        if name == "send_outreach_batch":
+            return send_outreach_batch(
+                confirmed=bool(args.get("confirmed", False)),
+                max_send=int(args.get("max_send", 20)),
+                delay_sec=float(args.get("delay_sec", 4.0)),
+                resume_path=str(args.get("resume_path", "")),
+            )
 
         if name == "list_windows":
             active = _get_active_window_title()
@@ -1348,6 +1695,7 @@ class ToolExecutor:
                 capture_output=True,
                 text=True,
                 timeout=30,
+                creationflags=_NO_WINDOW,
             )
             stdout = (proc.stdout or "")[:3500]
             stderr = (proc.stderr or "")[:1500]

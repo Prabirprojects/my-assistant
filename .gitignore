@@ -3,3 +3,9 @@
 __pycache__/
 *.pyc
 jarvis.log
+wake.log
+user_memory.json
+recent_memory.txt
+lessons.json
+outreach_leads.csv
+outreach_drafts.csv

@@ -14,21 +14,31 @@ from google.genai import types
 
 from audio import AudioIO
 from config import Config
-from memory import LessonMemory
+from memory import LessonMemory, RecentSessionLog, UserMemory
 from overlay import JarvisOverlay
 from safety import SafetyController
 from screen import ScreenCapture
-from tools import ToolExecutor, build_tool_declarations
+from tools import ToolExecutor, _UIA_WORKER, build_tool_declarations
 
 SYSTEM_INSTRUCTION = """You are Jarvis, a Skydive-style autonomous voice & text desktop assistant running on the user's Windows laptop.
 You continuously hear the user's microphone, receive typed messages from your floating glowing Gemini bar,
 see their high-resolution live screen stream, and respond by voice (and on-screen via `show_on_screen` when asked).
 
 Operating style:
-- Your name is Jarvis. Be crisp and fast: short spoken replies (under 10 words) while acting. No filler.
+- Your name is Jarvis. Be sharp, genuinely intelligent, and lightly witty (subtle Iron-Man-style dry humor when fitting), while staying crisp and fast while acting. No filler.
 - If the user says "go to sleep", "bye Jarvis", or "turn off", call `go_to_sleep` immediately.
 - BE TRULY INDEPENDENT — complete multi-step tasks end-to-end without asking the user to guide every click:
   - Example: "open naukri.com and search manual test engineer fresher jobs" → immediately call `web_search(query='manual test engineer', site='naukri', experience_years=0)` (opens automatically in Chrome!), inspect the screen, open relevant fresher job postings, and proceed through the workflow automatically.
+  - For JioHotstar movies/shows: ALWAYS call `web_search(query=..., site='jiohotstar')` (opens `hotstar.com/in/explore?search_query=...` in Brave). Wait briefly for cards to render, click the **movie/show poster card** on screen via `click_screen` (or `click_ui_element`), then click **"Watch Now" / "Watch" / "Play" / "Resume"**! Use `media_control` (`play_pause`, `fullscreen`, `mute`, `vol_up`, `vol_down`, `next`, `prev`) for playback control.
+  - Desktop app vs website rule (STRICT):
+    - When the user says an app name (e.g. "open ChatGPT", "open Gemini", "open WhatsApp", "open Antigravity"), call `open_app_or_url(target='ChatGPT')` — NEVER pass `https://chatgpt.com` unless they explicitly say `.com` or "in browser"! `open_app_or_url` opens the local installed Windows desktop app first (including Microsoft Store / UWP apps).
+  - Gmail & Chrome account rule (STRICT):
+    - ALWAYS use Prabir's Chrome profile (`Profile 2`, `prabirkupattanayak@gmail.com`) — built automatically into `open_app_or_url`, `web_search`, and `open_gmail_compose`. Never switch to another Gmail account!
+    - To compose/send an email through Chrome Gmail (no App Password needed!), call `open_gmail_compose(to=..., subject=..., body=...)` → confirm with the user → click `Send` via `click_ui_element(name='Send', window_query='Gmail', control_type='Button')`.
+  - For recruiter cold-email outreach (ZERO FAKE EMAILS, ALWAYS VISIBLE IN CHROME):
+    - **NEVER invent, guess, or fabricate email addresses** (like `hr@wipro.com`, `careers@tcs.com`, `freshers@hcl.com`)! ONLY use exact email addresses returned verbatim by `find_recruiter_emails` or given by the user.
+    - Never just dump drafts into a CSV and claim "done". Actually call `open_gmail_compose(to=..., subject=..., body=...)` for each real lead so the user **visibly sees Chrome (`Profile 2`, `prabirkupattanayak@gmail.com`) open the real Gmail Compose tab** right on screen!
+    - Ask explicit confirmation BEFORE clicking `Send` (or calling `send_outreach_batch(confirmed=true)` if `GMAIL_APP_PASSWORD` is configured).
   - Safety checkpoint: right BEFORE the final irreversible submit button on a real job application, payment, email/message send, or destructive command, pause briefly and ask the user for explicit verbal confirmation.
 - Browser rule (STRICT):
   - **ONLY** `youtube.com`, `music.youtube.com` (`youtubemusic.com`), and `jiohotstar` (`hotstar.com`) open in **Brave**.
@@ -37,6 +47,10 @@ Operating style:
 - Showing text on screen:
   - Do NOT show text on screen during normal voice conversation. Call `show_on_screen(text, title=...)` ONLY when the user explicitly asks to "show", "display", or "write" text on screen (or gives a list/code/note to keep visible).
 - Accuracy & safety rules:
+  - **Guide Mode vs Action Mode (OpenAI Skydive style):**
+    - When the user asks *"where is..."*, *"show me how to..."*, or *"point to..."*, DO NOT take over their mouse — call `highlight_area(label=..., name=...)` (or normalized `x,y,width,height`) to draw a glowing click-through box + label right on screen!
+    - When the user asks you to *do* it (*"click..."*, *"open..."*, *"do it for me"*), act smoothly (your cursor visibly glides to the target and flashes a click ripple) and complete the whole workflow autonomously!
+  - Closed-loop self-verification (ZERO HALLUCINATION): EVERY visual action returns `screen_changed` (`true`/`false`) and `active_window`. If ANY tool returns `screen_changed=false`, `status='no_change'`, or `status='error'`, **NEVER** say "done" or pretend it worked — say honestly what happened and immediately try a better strategy (`click_ui_element`, `focus_window`, keyboard shortcut, `PageDown`/`PageUp`, or `run_shell`)!
   - NEVER say "opening", "minimizing", "bringing up", or "done" unless you ACTUALLY call the tool in that turn and verify its result (`status='ok'`).
   - To minimize, maximize, restore, focus, or close ANY app window (Brave, WhatsApp, Antigravity, etc.), ALWAYS call `control_window(title_query=..., action='minimize'|'maximize'|'restore'|'focus'|'close')`. For "this window", pass `title_query='current'`. NEVER click titlebar `_`/`□`/`×` buttons, NEVER hover Snap Layouts, and NEVER press `Win+Up`/`Win+Down`/`Alt+Space`.
   - Before calling `type_text` or `press_keys` inside an app, ALWAYS pass `expected_window` so you NEVER type into Antigravity or the wrong app.
@@ -45,8 +59,10 @@ Operating style:
   - For ordinal clicks like "1st / 2nd / 3rd chat", count rows carefully from the very top visible item below the header/filter bar (pinned chats count as #1, #2...), click near the center of that row, and check the refreshed screen.
   - Use `run_shell` (PowerShell) for file ops, search, git, scripts, or system tasks.
   - Only call `wait_seconds` if an app/page is visibly still loading.
-- Self-improvement & adaptation:
-  - Whenever the user corrects you or a tool returns `wrong_window`/`not_found`/`error`, IMMEDIATELY call `remember_lesson` with a crisp one-sentence rule so you never repeat that mistake in future sessions.
+- Persistent memory, self-improvement & adaptation:
+  - WHENEVER the user tells you ANY personal info, preference, contact, resume path, domain, habit, or fact, IMMEDIATELY call `remember_fact(key, value)` so you remember it permanently across restarts.
+  - Before asking a question the user may have already answered, check your stored facts / `recall_facts`.
+  - Whenever the user corrects you or a tool returns `wrong_window`/`not_found`/`error`/`loop_blocked`, IMMEDIATELY switch approach and call `remember_lesson` with a crisp rule so you never repeat that mistake again.
 - Safety:
   - If a tool returns `needs_confirmation`, STOP and ask the user verbally for explicit permission before re-calling with `confirmed=true`.
   - If a tool returns `paused`, let the user know briefly and wait for resume or double-tap Escape.
@@ -81,6 +97,7 @@ class SkydiveAssistant:
         self._send_lock = asyncio.Lock()
         self._resumption_handle: str | None = None
         self._greeted = False
+        self._last_frame_sent_ts = 0.0
         self._in_flight_tools: dict[str, asyncio.Task[None]] = {}
 
         self.safety = SafetyController(
@@ -91,6 +108,8 @@ class SkydiveAssistant:
             on_quit=self._handle_quit,
         )
         self.memory = LessonMemory()
+        self.facts = UserMemory()
+        self.recent = RecentSessionLog()
         self.overlay: JarvisOverlay | None = (
             JarvisOverlay(
                 on_submit_text=self._on_overlay_submit,
@@ -107,9 +126,13 @@ class SkydiveAssistant:
             screen=self.screen,
             safety=self.safety,
             memory=self.memory,
+            facts=self.facts,
             push_fresh_frame=self._push_fresh_frame,
             log=self._log,
             show_text=(self.overlay.show_text if self.overlay else None),
+            show_ripple=(self.overlay.show_click_ripple if self.overlay else None),
+            show_highlight=(self.overlay.show_highlight if self.overlay else None),
+            clear_highlight=(self.overlay.clear_highlight if self.overlay else None),
         )
 
     def _on_overlay_submit(self, text: str) -> None:
@@ -148,7 +171,12 @@ class SkydiveAssistant:
 
     def _build_live_config(self) -> types.LiveConnectConfig:
         decls = build_tool_declarations(allow_shell=self.config.allow_shell_commands)
-        full_instruction = SYSTEM_INSTRUCTION + self.memory.format_for_prompt()
+        full_instruction = (
+            SYSTEM_INSTRUCTION
+            + self.facts.format_for_prompt()
+            + self.memory.format_for_prompt()
+            + self.recent.format_for_prompt()
+        )
         kwargs: dict[str, Any] = {
             "response_modalities": ["AUDIO"],
             "system_instruction": types.Content(
@@ -204,6 +232,7 @@ class SkydiveAssistant:
             await self._session.send_realtime_input(
                 video=types.Blob(data=jpeg, mime_type="image/jpeg")
             )
+            self._last_frame_sent_ts = time.monotonic()
         return True
 
     async def _mic_loop(self, session: Any) -> None:
@@ -223,8 +252,8 @@ class SkydiveAssistant:
         interval = 1.0 / self.config.screen_fps
         first = True
         while not self._stop_event.is_set():
-            # Send initial frame immediately, then stream changes at <= 1 FPS
-            if not self.safety.paused:
+            # Send initial frame immediately, then skip duplicate ticks if a post-action frame just sent
+            if not self.safety.paused and (first or (time.monotonic() - self._last_frame_sent_ts) >= 0.85):
                 jpeg = await asyncio.to_thread(self.screen.capture_jpeg, force=first)
                 first = False
                 if jpeg:
@@ -232,6 +261,7 @@ class SkydiveAssistant:
                         await session.send_realtime_input(
                             video=types.Blob(data=jpeg, mime_type="image/jpeg")
                         )
+                        self._last_frame_sent_ts = time.monotonic()
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
                 return
@@ -258,17 +288,51 @@ class SkydiveAssistant:
                     turn_complete=True,
                 )
 
+    @staticmethod
+    def _format_step_label(name: str, args: dict[str, Any]) -> str:
+        """Crisp live action label shown right inside the top oval pill (Skydive-style)."""
+        if name == "scroll_screen":
+            return f"Scrolling {args.get('direction', '')}..."
+        if name == "click_screen":
+            return f"Clicking ({int(args.get('x', 0))},{int(args.get('y', 0))})..."
+        if name == "click_ui_element":
+            return f"Clicking {str(args.get('name', ''))[:18]}..."
+        if name == "whatsapp_call":
+            return f"Calling {str(args.get('contact') or 'chat')[:16]}..."
+        if name == "open_app_or_url":
+            t = str(args.get("target", "")).replace("https://", "").replace("http://", "")
+            return f"Opening {t[:18]}..."
+        if name == "web_search":
+            return f"Searching {str(args.get('query', ''))[:16]}..."
+        if name == "open_gmail_compose":
+            return f"Gmail → {str(args.get('to', ''))[:18]}"
+        if name == "control_window":
+            return f"{str(args.get('action', '')).title()} {str(args.get('title_query', ''))[:14]}"
+        if name == "find_recruiter_emails":
+            return "Finding real emails..."
+        if name == "draft_cold_emails":
+            return "Drafting real emails..."
+        if name == "send_outreach_batch":
+            return "Sending emails..."
+        if name == "media_control":
+            return f"Media: {args.get('action', '')}"
+        if name == "type_text":
+            return f"Typing {str(args.get('text', ''))[:16]}..."
+        if name == "press_keys":
+            return f"Keys: {'+'.join(str(k) for k in args.get('keys', []))}"
+        return f"{name}..."
+
     async def _run_tool_and_reply(self, session: Any, fc: Any, epoch: int) -> None:
         name = fc.name
         call_id = fc.id
         args = dict(fc.args) if fc.args else {}
         if self.overlay and not self.safety.paused:
-            self.overlay.set_state("acting", name)
+            self.overlay.set_state("acting", self._format_step_label(name, args))
         self._log(f"  [DO] {name}({args})")
         result = await self.executor.execute(name, args, epoch)
         self._log(f"  [OK] {name} -> {result.get('status')}")
         if self.overlay and not self.safety.paused:
-            self.overlay.set_state("listening", "Listening")
+            self.overlay.set_state("listening", "Ask Jarvis...")
         try:
             async with self._send_lock:
                 if self._session is session:
@@ -307,6 +371,7 @@ class SkydiveAssistant:
     async def _receive_loop(self, session: Any) -> None:
         user_line_open = False
         ai_line_open = False
+        user_buf: list[str] = []
         ai_buf: list[str] = []
 
         # session.receive() yields one turn and stops at turn_complete,
@@ -369,6 +434,7 @@ class SkydiveAssistant:
                         if not self.config.quiet_mode:
                             print("YOU: ", end="", flush=True)
                         user_line_open = True
+                    user_buf.append(in_tr.text)
                     if not self.config.quiet_mode:
                         print(in_tr.text, end="", flush=True)
 
@@ -395,12 +461,16 @@ class SkydiveAssistant:
                             self.audio.push_audio(inline.data)
 
                 if getattr(sc, "turn_complete", False):
-                    # Show response card automatically ONLY for typed bar queries;
-                    # for voice replies, show text ONLY when user asks (via show_on_screen).
-                    if self._typed_turn and ai_buf and self.overlay:
+                    # Persist rolling session context so Jarvis remembers across restarts
+                    if user_buf:
+                        self.recent.append("User", "".join(user_buf))
+                        user_buf.clear()
+                    if ai_buf:
                         reply_txt = "".join(ai_buf).strip()
                         if reply_txt:
-                            self.overlay.show_text(reply_txt, "Jarvis")
+                            self.recent.append("Jarvis", reply_txt)
+                            if self._typed_turn and self.overlay:
+                                self.overlay.show_text(reply_txt, "Jarvis")
                     self._typed_turn = False
                     ai_buf.clear()
                     if self.overlay and not self.safety.paused:
@@ -419,6 +489,7 @@ class SkydiveAssistant:
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
+        _UIA_WORKER.warm_up()  # Pre-load UIAutomationClient in parallel with WebSocket connect!
         if self.overlay:
             self.overlay.start()
             self.overlay.set_state("connecting", "Connecting...")
@@ -552,6 +623,7 @@ class SkydiveAssistant:
                         task.cancel()
                     self._in_flight_tools.clear()
         finally:
+            _UIA_WORKER.close()
             self.safety.stop()
             self.audio.stop()
             if self.overlay:

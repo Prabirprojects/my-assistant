@@ -32,8 +32,19 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
+WAKE_LOG = BASE_DIR / "wake.log"
 PYTHONW = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
 MAIN_PY = BASE_DIR / "main.py"
+
+
+def _wlog(msg: str) -> None:
+    try:
+        if WAKE_LOG.exists() and WAKE_LOG.stat().st_size > 40_000:
+            WAKE_LOG.write_text("", encoding="utf-8")
+        with WAKE_LOG.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+    except Exception:
+        pass
 
 VK_CONTROL = 0x11
 VK_MENU = 0x12  # Alt
@@ -231,12 +242,13 @@ class WakeListener:
         self.clap_enabled = _env_bool(env, "CLAP_ENABLED", True)
         self.clap_count = max(1, min(3, _env_int(env, "CLAP_COUNT", 2)))
         self.clap_peak = _env_int(env, "CLAP_PEAK_THRESHOLD", 9000)
-        self.speech_rms = _env_int(env, "WAKE_SPEECH_RMS", 650)
+        self.speech_rms = _env_int(env, "WAKE_SPEECH_RMS", 450)
         self.mic_device = _env_opt_int(env, "MIC_DEVICE")
 
         self._on_wake = on_wake
         self._stream = None
         self._running = False
+        self._last_audio_cb_ts = 0.0
         self._lock = threading.Lock()
         self._wake_generation = 0
 
@@ -255,12 +267,35 @@ class WakeListener:
         self._checking_cloud = False
         self._last_cloud_ts = 0.0
 
-    def start(self) -> None:
+    def is_healthy(self) -> bool:
+        """True if the mic stream is open AND receiving live audio callbacks."""
+        if not self.clap_enabled and not self.wake_enabled:
+            return True
+        if not self._running or self._stream is None:
+            return False
+        try:
+            if not self._stream.active:
+                return False
+        except Exception:
+            return False
+        # Detect stalled/zombie PortAudio streams after laptop sleep/lid-close
+        if self._last_audio_cb_ts > 0 and (time.monotonic() - self._last_audio_cb_ts) > 5.0:
+            return False
+        return True
+
+    def start(self, *, reinit_audio: bool = False) -> None:
         if self._running or (not self.clap_enabled and not self.wake_enabled):
             return
         try:
             import sounddevice as sd
-        except Exception:
+            if reinit_audio:
+                try:
+                    sd._terminate()
+                    sd._initialize()
+                except Exception:
+                    pass
+        except Exception as exc:
+            _wlog(f"[ERR] sounddevice import failed: {exc}")
             return
         with self._lock:
             self._wake_generation += 1
@@ -275,10 +310,18 @@ class WakeListener:
                 callback=self._callback,
             )
             self._stream.start()
+            self._last_audio_cb_ts = time.monotonic()
             self._running = True
-        except Exception:
+            _wlog(f"[MIC] Listening (clap={self.clap_enabled}x{self.clap_count}, wake='{self.wake_phrase}', reinit={reinit_audio})")
+        except Exception as exc:
             self._stream = None
             self._running = False
+            _wlog(f"[MIC ERR] Failed to open mic: {type(exc).__name__}: {exc}")
+
+    def restart(self, *, reinit_audio: bool = True) -> None:
+        self.stop()
+        time.sleep(0.25)
+        self.start(reinit_audio=reinit_audio)
 
     def stop(self) -> None:
         if not self._running and self._stream is None:
@@ -313,7 +356,9 @@ class WakeListener:
 
     def _dispatch_phrase_check(self, pcm: bytes, gen: int) -> None:
         try:
-            if _check_wake_phrase_cloud(self.api_key, self.wake_model, self.wake_phrase, pcm):
+            matched = _check_wake_phrase_cloud(self.api_key, self.wake_model, self.wake_phrase, pcm)
+            _wlog(f"[WAKE CHECK] phrase='{self.wake_phrase}' bytes={len(pcm)} -> {'YES' if matched else 'NO'}")
+            if matched:
                 self._trigger_wake(f"wake:{self.wake_phrase}", gen)
         finally:
             with self._lock:
@@ -322,9 +367,10 @@ class WakeListener:
     def _callback(self, indata, frames, time_info, status) -> None:
         if not self._running:
             return
+        now = time.monotonic()
+        self._last_audio_cb_ts = now
         raw = bytes(indata)
         rms, peak, crisp = _analyze_pcm16(raw)
-        now = time.monotonic()
 
         with self._lock:
             if not self._running:
@@ -353,6 +399,7 @@ class WakeListener:
                     if len(self._clap_times) >= self.clap_count:
                         self._clap_times.clear()
                         self._wake_generation += 1
+                        _wlog(f"[WAKE] clap detected (peak={peak}, crisp={crisp:.2f})")
                         threading.Thread(target=self._on_wake, args=("clap",), daemon=True).start()
                         return
 
@@ -363,7 +410,7 @@ class WakeListener:
             # --- 2. Cloud "Hey Jarvis" wake-phrase VAD ---
             if not self.wake_enabled:
                 return
-            speech_thresh = max(float(self.speech_rms), self._ambient_rms * 2.8)
+            speech_thresh = max(float(self.speech_rms), self._ambient_rms * 2.5)
             is_loud = rms >= speech_thresh
 
             if not self._in_speech:
@@ -430,6 +477,7 @@ def main() -> int:
                 env=run_env,
                 creationflags=_CREATE_NO_WINDOW,
             )
+        _wlog(f"[START] Jarvis launched (reason={reason})")
         _chime_on()
 
     def _stop_assistant() -> None:
@@ -449,6 +497,7 @@ def main() -> int:
         wake.start()
 
     wake = WakeListener(env, on_wake=_start_assistant)
+    _wlog("[BOOT] hotkey_daemon started")
 
     if "--start-now" in sys.argv:
         _start_assistant("startup")
@@ -456,21 +505,30 @@ def main() -> int:
         wake.start()
 
     prev_combo = False
+    last_watchdog_ts = time.monotonic()
     try:
         while True:
             # Re-arm clap + "Hey Jarvis" automatically if Jarvis exited (e.g. Ctrl+Alt+Q or go_to_sleep)
             with state_lock:
+                running = proc is not None and proc.poll() is None
                 exited = proc is not None and proc.poll() is not None
                 if exited:
                     proc = None
             if exited:
+                _wlog("[SLEEP] Jarvis stopped -> re-arming mic wake listener")
                 _chime_off()
-                wake.start()
+                wake.start(reinit_audio=True)
+
+            # Auto-heal mic after Windows boot (driver delay), sleep/lid-close, or USB audio changes!
+            now = time.monotonic()
+            if not running and (now - last_watchdog_ts) >= 2.5:
+                last_watchdog_ts = now
+                if not wake.is_healthy():
+                    _wlog("[WATCHDOG] Mic unavailable/stalled -> auto-reopening...")
+                    wake.restart(reinit_audio=True)
 
             combo = _key_down(VK_CONTROL) and _key_down(VK_MENU) and _key_down(VK_RETURN)
             if combo and not prev_combo:
-                with state_lock:
-                    running = proc is not None and proc.poll() is None
                 if running:
                     _stop_assistant()
                 else:

@@ -13,7 +13,11 @@ import time
 from pathlib import Path
 
 MEMORY_FILE = Path(__file__).resolve().parent / "lessons.json"
-MAX_LESSONS = 50
+FACTS_FILE = Path(__file__).resolve().parent / "user_memory.json"
+RECENT_FILE = Path(__file__).resolve().parent / "recent_memory.txt"
+MAX_LESSONS = 100
+MAX_FACTS = 200
+MAX_RECENT_LINES = 24
 
 _DEFAULT_LESSONS: list[dict[str, str]] = [
     {
@@ -117,3 +121,129 @@ class LessonMemory:
                 return ""
             lines = [f"- [{x['category']}] {x['lesson']}" for x in self._lessons]
         return "\nLearned rules & past corrections (strictly follow these):\n" + "\n".join(lines) + "\n"
+
+
+_DEFAULT_FACTS: dict[str, str] = {
+    "user_name": "Prabir Kumar Pattanayak",
+    "gmail": "prabirkupattanayak@gmail.com",
+    "chrome_profile": "Profile 2 (Prabir)",
+    "github": "https://github.com/Prabirprojects",
+    "portfolio": "https://prabirprojects.github.io",
+    "browser_brave_sites": "youtube.com, music.youtube.com, jiohotstar (hotstar.com)",
+    "browser_default": "Chrome (Profile 2) for everything else",
+    "preferred_domains": "Manual Test Engineer (fresher), QA, Python, AI/ML",
+}
+
+
+class UserMemory:
+    """Persistent key-value facts about the user (user_memory.json, local & gitignored)."""
+
+    def __init__(self, path: Path = FACTS_FILE) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._facts: dict[str, str] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._facts = {
+                        str(k).strip()[:60]: str(v).strip()[:400]
+                        for k, v in raw.items()
+                        if str(k).strip() and str(v).strip()
+                    }
+                    return
+            except Exception:
+                pass
+        self._facts = dict(_DEFAULT_FACTS)
+        self._save_locked()
+
+    def _save_locked(self) -> None:
+        try:
+            self.path.write_text(
+                json.dumps(self._facts, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def remember(self, key: str, value: str) -> dict[str, object]:
+        k = (key or "").strip().lower().replace(" ", "_")[:60]
+        v = (value or "").strip()[:400]
+        if not k or not v:
+            return {"status": "error", "error": "Both key and value are required."}
+        with self._lock:
+            if k not in self._facts and len(self._facts) >= MAX_FACTS:
+                oldest = next(iter(self._facts))
+                del self._facts[oldest]
+            self._facts[k] = v
+            self._save_locked()
+            return {"status": "saved", "key": k, "value": v, "total": len(self._facts)}
+
+    def recall(self, query: str = "") -> dict[str, object]:
+        q = (query or "").strip().lower()
+        with self._lock:
+            if not q:
+                return {"status": "ok", "facts": dict(self._facts)}
+            hits = {
+                k: v for k, v in self._facts.items()
+                if q in k.lower() or q in v.lower()
+            }
+            return {"status": "ok", "query": q, "matches": hits}
+
+    def forget(self, key: str) -> dict[str, object]:
+        k = (key or "").strip().lower().replace(" ", "_")
+        with self._lock:
+            removed = self._facts.pop(k, None)
+            if removed is not None:
+                self._save_locked()
+                return {"status": "ok", "removed": k}
+            return {"status": "not_found", "key": k}
+
+    def format_for_prompt(self) -> str:
+        with self._lock:
+            if not self._facts:
+                return ""
+            lines = [f"- {k}: {v}" for k, v in self._facts.items()]
+        return "\nStored facts about the user (always remember and use these):\n" + "\n".join(lines) + "\n"
+
+
+class RecentSessionLog:
+    """Tiny rolling transcript of the last session so Jarvis keeps context across restarts."""
+
+    def __init__(self, path: Path = RECENT_FILE) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._lines: list[str] = []
+        self._load()
+
+    def _load(self) -> None:
+        if self.path.exists():
+            try:
+                raw = self.path.read_text(encoding="utf-8").splitlines()
+                self._lines = [ln.strip() for ln in raw if ln.strip()][-MAX_RECENT_LINES:]
+            except Exception:
+                self._lines = []
+
+    def append(self, speaker: str, text: str) -> None:
+        cleaned = " ".join((text or "").strip().split())
+        if not cleaned:
+            return
+        entry = f"{speaker}: {cleaned[:240]}"
+        with self._lock:
+            self._lines.append(entry)
+            if len(self._lines) > MAX_RECENT_LINES:
+                self._lines = self._lines[-MAX_RECENT_LINES:]
+            try:
+                self.path.write_text("\n".join(self._lines) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+    def format_for_prompt(self) -> str:
+        with self._lock:
+            if not self._lines:
+                return ""
+            tail = self._lines[-12:]
+        return "\nRecent conversation context from prior session:\n" + "\n".join(tail) + "\n"

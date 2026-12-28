@@ -94,21 +94,29 @@ _TEXT_MUTED = "#8b93a7"
 
 
 def _round_rect(canvas: tk.Canvas, x1: int, y1: int, x2: int, y2: int, r: int, **kwargs) -> int:
-    points = [
-        x1 + r, y1,
-        x2 - r, y1,
-        x2, y1,
-        x2, y1 + r,
-        x2, y2 - r,
-        x2, y2,
-        x2 - r, y2,
-        x1 + r, y2,
-        x1, y2,
-        x1, y2 - r,
-        x1, y1 + r,
-        x1, y1,
-    ]
-    return canvas.create_polygon(points, smooth=True, **kwargs)
+    """Draw a true mathematically smooth rounded-pill / capsule polygon (real cos/sin arcs)."""
+    w = x2 - x1
+    h = y2 - y1
+    rad = max(2.0, min(float(r), w / 2.0, h / 2.0))
+    steps = 16
+    pts: list[float] = []
+    # Top-right arc (-90° to 0°)
+    for i in range(steps + 1):
+        a = -math.pi / 2.0 + (math.pi / 2.0) * (i / steps)
+        pts.extend([x2 - rad + rad * math.cos(a), y1 + rad + rad * math.sin(a)])
+    # Bottom-right arc (0° to 90°)
+    for i in range(steps + 1):
+        a = (math.pi / 2.0) * (i / steps)
+        pts.extend([x2 - rad + rad * math.cos(a), y2 - rad + rad * math.sin(a)])
+    # Bottom-left arc (90° to 180°)
+    for i in range(steps + 1):
+        a = math.pi / 2.0 + (math.pi / 2.0) * (i / steps)
+        pts.extend([x1 + rad + rad * math.cos(a), y2 - rad + rad * math.sin(a)])
+    # Top-left arc (180° to 270°)
+    for i in range(steps + 1):
+        a = math.pi + (math.pi / 2.0) * (i / steps)
+        pts.extend([x1 + rad + rad * math.cos(a), y1 + rad + rad * math.sin(a)])
+    return canvas.create_polygon(pts, smooth=False, **kwargs)
 
 
 class JarvisOverlay:
@@ -149,6 +157,11 @@ class JarvisOverlay:
         self._card_visible = False
         self._pause_btn: tk.Label | None = None
         self._after_id: str | None = None
+        self._ripple_win: tk.Toplevel | None = None
+        self._ripple_after_id: str | None = None
+        self._highlight_win: tk.Toplevel | None = None
+        self._highlight_canvas: tk.Canvas | None = None
+        self._highlight_after_id: str | None = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -171,6 +184,17 @@ class JarvisOverlay:
 
     def hide_card(self) -> None:
         self._q.put(("hide_card", None))
+
+    def show_click_ripple(self, x: int, y: int) -> None:
+        """Flash a brief click-through cyan/violet target ring at physical screen (x, y)."""
+        self._q.put(("ripple", (int(x), int(y))))
+
+    def show_highlight(self, x: int, y: int, w: int, h: int, label: str = "", duration_sec: float = 6.0) -> None:
+        """Skydive Guide Mode: draw a click-through glowing box + label around a UI control."""
+        self._q.put(("highlight", (int(x), int(y), int(w), int(h), str(label), float(duration_sec))))
+
+    def clear_highlight(self) -> None:
+        self._q.put(("clear_highlight", None))
 
     # ---------------- UI Thread ----------------
 
@@ -204,18 +228,19 @@ class JarvisOverlay:
 
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
-        pw = int(460 * scale)
-        ph = int(52 * scale)
+        # Compact Skydive-sized top oval capsule (true semicircular endcaps)
+        pw = int(265 * scale)
+        ph = int(34 * scale)
         self._pill_w = pw
         self._pill_h = ph
-        pad = int(18 * scale)
-        wl, _wt, wr, wb = _get_work_area()
+        pad = int(8 * scale)
+        wl, wt, wr, wb = _get_work_area()
         if wb > 0 and wr > wl:
             px = wl + (wr - wl - pw) // 2
-            py = wb - ph - pad
+            py = wt + pad  # Top-center (compact Skydive pill)
         else:
             px = (sw - pw) // 2
-            py = sh - ph - int(72 * scale)
+            py = pad
         root.geometry(f"{pw}x{ph}+{px}+{py}")
 
         canvas = tk.Canvas(
@@ -224,28 +249,28 @@ class JarvisOverlay:
         canvas.pack(fill="both", expand=True)
         self._canvas = canvas
 
-        r_out = int(25 * scale)
+        r_out = ph // 2  # True smooth oval/capsule pill (Skydive-style)
         # Outer layered glow rings (animated every 50ms)
         self._glow_ids = [
-            _round_rect(canvas, 2, 2, pw - 2, ph - 2, r_out, fill="", outline="#4285f4", width=max(3, int(3.5 * scale))),
-            _round_rect(canvas, 5, 5, pw - 5, ph - 5, max(10, r_out - 3), fill="", outline="#9b72cb", width=max(2, int(2 * scale))),
-            _round_rect(canvas, 8, 8, pw - 8, ph - 8, max(8, r_out - 6), fill=_BG_PILL, outline="#262b3d", width=1),
+            _round_rect(canvas, 2, 2, pw - 2, ph - 2, r_out - 2, fill="", outline="#4285f4", width=max(2, int(2.2 * scale))),
+            _round_rect(canvas, 4, 4, pw - 4, ph - 4, r_out - 4, fill="", outline="#9b72cb", width=max(1, int(1.5 * scale))),
+            _round_rect(canvas, 5, 5, pw - 5, ph - 5, r_out - 5, fill=_BG_PILL, outline="#262b3d", width=1),
         ]
 
         # Glowing Gemini status dot on the left (draggable handle too)
-        dot_cx = int(28 * scale)
+        dot_cx = int(19 * scale)
         dot_cy = ph // 2
-        dot_r = int(10 * scale)
+        dot_r = int(8 * scale)
         self._dot_id = canvas.create_oval(
             dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r,
             fill="#4285f4", outline=""
         )
         star = canvas.create_text(
             dot_cx, dot_cy, text="✦", fill="#ffffff",
-            font=("Segoe UI Symbol", max(9, int(9 * scale)), "bold")
+            font=("Segoe UI Symbol", max(7, int(7 * scale)), "bold")
         )
 
-        # Interactive text input bar inside the pill
+        # Compact interactive text input bar inside the pill
         entry = tk.Entry(
             root,
             bg=_BG_PILL,
@@ -253,16 +278,16 @@ class JarvisOverlay:
             insertbackground="#9b72cb",
             relief="flat",
             bd=0,
-            font=("Segoe UI", 11),
+            font=("Segoe UI", 9),
         )
-        entry.insert(0, "Ask Jarvis anything...")
+        entry.insert(0, "Ask Jarvis...")
         entry.bind("<FocusIn>", self._on_entry_focus_in)
         entry.bind("<FocusOut>", self._on_entry_focus_out)
         entry.bind("<Return>", self._on_entry_submit)
         entry.bind("<Escape>", lambda _e: self._clear_focus())
         canvas.create_window(
-            int(48 * scale), ph // 2, window=entry, anchor="w",
-            width=pw - int(126 * scale), height=int(30 * scale)
+            int(34 * scale), ph // 2, window=entry, anchor="w",
+            width=pw - int(88 * scale), height=int(18 * scale)
         )
         self._entry = entry
 
@@ -272,13 +297,13 @@ class JarvisOverlay:
             text="⏸",
             bg=_BG_PILL,
             fg="#a5b4fc",
-            font=("Segoe UI Symbol", 11),
+            font=("Segoe UI Symbol", 9),
             cursor="hand2",
         )
         pause_btn.bind("<Button-1>", lambda _e: self._on_toggle_pause())
         canvas.create_window(
-            pw - int(52 * scale), ph // 2, window=pause_btn,
-            anchor="center", width=int(26 * scale), height=int(28 * scale)
+            pw - int(40 * scale), ph // 2, window=pause_btn,
+            anchor="center", width=int(18 * scale), height=int(18 * scale)
         )
         self._pause_btn = pause_btn
 
@@ -288,13 +313,13 @@ class JarvisOverlay:
             text="×",
             bg=_BG_PILL,
             fg=_TEXT_MUTED,
-            font=("Segoe UI", 14),
+            font=("Segoe UI", 11),
             cursor="hand2",
         )
         close_btn.bind("<Button-1>", lambda _e: self._on_quit())
         canvas.create_window(
-            pw - int(26 * scale), ph // 2 - 1, window=close_btn,
-            anchor="center", width=int(26 * scale), height=int(28 * scale)
+            pw - int(20 * scale), ph // 2 - 1, window=close_btn,
+            anchor="center", width=int(18 * scale), height=int(18 * scale)
         )
 
         # Drag anywhere on the pill border or status icon to reposition
@@ -306,12 +331,19 @@ class JarvisOverlay:
 
         # Build hidden response card above the pill
         self._build_card_window(root)
+        # Build hidden click-through target ripple window (Skydive Action Mode visual feedback)
+        self._build_ripple_window(root)
+        # Build hidden click-through highlight annotation window (Skydive Guide Mode)
+        self._build_highlight_window(root)
 
         self._started.set()
         self._tick()
         try:
             root.mainloop()
         finally:
+            self._highlight_win = None
+            self._highlight_canvas = None
+            self._ripple_win = None
             self._card_win = None
             self._card_text = None
             self._card_title_lbl = None
@@ -319,6 +351,116 @@ class JarvisOverlay:
             self._canvas = None
             self._pause_btn = None
             self._root = None
+
+    def _build_ripple_window(self, root: tk.Tk) -> None:
+        sc = getattr(self, "_scale", 1.0)
+        sz = int(60 * sc)
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=_TRANS_KEY)
+        try:
+            win.wm_attributes("-transparentcolor", _TRANS_KEY)
+        except Exception:
+            pass
+        cv = tk.Canvas(win, width=sz, height=sz, bg=_TRANS_KEY, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        pad = int(6 * sc)
+        cv.create_oval(pad, pad, sz - pad, sz - pad, outline="#38bdf8", width=max(3, int(3 * sc)))
+        pad2 = int(18 * sc)
+        cv.create_oval(pad2, pad2, sz - pad2, sz - pad2, outline="#c084fc", width=max(2, int(2 * sc)))
+        win.update_idletasks()
+        # Make window click-through (WS_EX_LAYERED | WS_EX_TRANSPARENT) so it never steals clicks
+        try:
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+            ex = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+            ctypes.windll.user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20)
+        except Exception:
+            pass
+        win.withdraw()
+        self._ripple_win = win
+        self._ripple_size = sz
+
+    def _flash_ripple_now(self, x: int, y: int) -> None:
+        if not self._root or not self._ripple_win:
+            return
+        sz = getattr(self, "_ripple_size", 60)
+        self._ripple_win.geometry(f"{sz}x{sz}+{x - sz // 2}+{y - sz // 2}")
+        self._ripple_win.deiconify()
+        self._ripple_win.lift()
+        if self._ripple_after_id is not None:
+            try:
+                self._root.after_cancel(self._ripple_after_id)
+            except Exception:
+                pass
+        self._ripple_after_id = self._root.after(360, self._hide_ripple_now)
+
+    def _hide_ripple_now(self) -> None:
+        self._ripple_after_id = None
+        if self._ripple_win:
+            self._ripple_win.withdraw()
+
+    def _build_highlight_window(self, root: tk.Tk) -> None:
+        win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=_TRANS_KEY)
+        try:
+            win.wm_attributes("-transparentcolor", _TRANS_KEY)
+        except Exception:
+            pass
+        cv = tk.Canvas(win, bg=_TRANS_KEY, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        win.update_idletasks()
+        # Click-through so the user can click straight through the highlight box
+        try:
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+            ex = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+            ctypes.windll.user32.SetWindowLongW(hwnd, -20, ex | 0x80000 | 0x20)
+        except Exception:
+            pass
+        win.withdraw()
+        self._highlight_win = win
+        self._highlight_canvas = cv
+
+    def _show_highlight_now(self, x: int, y: int, w: int, h: int, label: str, duration_sec: float) -> None:
+        if not self._root or not self._highlight_win or not self._highlight_canvas:
+            return
+        sc = getattr(self, "_scale", 1.0)
+        pad = int(10 * sc)
+        label_h = int(34 * sc) if label else 0
+        ww = max(int(80 * sc), w + pad * 2)
+        wh = max(int(50 * sc), h + pad * 2 + label_h)
+        wx = max(0, x - pad)
+        wy = max(0, y - pad - label_h)
+        cv = self._highlight_canvas
+        cv.configure(width=ww, height=wh)
+        cv.delete("all")
+        # Glowing Gemini-style rounded highlight frame around the target area
+        _round_rect(cv, 3, label_h + 3, ww - 3, wh - 3, int(12 * sc), fill="", outline="#38bdf8", width=max(3, int(3.5 * sc)))
+        _round_rect(cv, 6, label_h + 6, ww - 6, wh - 6, int(10 * sc), fill="", outline="#c084fc", width=max(2, int(2 * sc)))
+        if label:
+            pill_w = min(ww, max(int(120 * sc), int(len(label) * 9 * sc + 28 * sc)))
+            _round_rect(cv, 3, 2, pill_w, label_h - 2, int(10 * sc), fill="#11131a", outline="#38bdf8", width=max(2, int(2 * sc)))
+            cv.create_text(
+                int(14 * sc), label_h // 2, text=f"✦ {label}",
+                anchor="w", fill="#eef2ff", font=("Segoe UI", 10, "bold")
+            )
+        self._highlight_win.geometry(f"{ww}x{wh}+{wx}+{wy}")
+        self._highlight_win.deiconify()
+        self._highlight_win.lift()
+        if self._highlight_after_id is not None:
+            try:
+                self._root.after_cancel(self._highlight_after_id)
+            except Exception:
+                pass
+        ms = max(1500, min(30000, int(duration_sec * 1000)))
+        self._highlight_after_id = self._root.after(ms, self._clear_highlight_now)
+
+    def _clear_highlight_now(self) -> None:
+        self._highlight_after_id = None
+        if self._highlight_win:
+            self._highlight_win.withdraw()
 
     def _build_card_window(self, root: tk.Tk) -> None:
         card = tk.Toplevel(root)
@@ -394,9 +536,16 @@ class JarvisOverlay:
             return
         px = self._root.winfo_x()
         py = self._root.winfo_y()
-        cw = self._pill_w
-        cx = px
-        cy = max(16, py - height - 10)
+        sh = self._root.winfo_screenheight()
+        sc = getattr(self, "_scale", 1.0)
+        cw = max(self._pill_w, int(400 * sc))
+        cx = max(12, px + (self._pill_w - cw) // 2)
+        gap = int(8 * sc)
+        # Drop below the pill when near the top of the screen; otherwise open above it
+        if py < sh // 2:
+            cy = py + self._pill_h + gap
+        else:
+            cy = max(16, py - height - gap)
         self._card_win.geometry(f"{cw}x{height}+{cx}+{cy}")
 
     def _show_card_now(self, title: str, text: str) -> None:
@@ -457,7 +606,7 @@ class JarvisOverlay:
             self._placeholder_active = True
             self._entry.configure(fg=_TEXT_MUTED)
             self._entry.delete(0, "end")
-            self._entry.insert(0, "Ask Jarvis anything...")
+            self._entry.insert(0, "Ask Jarvis...")
 
     def _clear_focus(self) -> None:
         if self._root:
@@ -507,10 +656,18 @@ class JarvisOverlay:
                     self._show_card_now(str(title), str(text))
                 elif kind == "hide_card":
                     self._hide_card_now()
+                elif kind == "ripple":
+                    rx, ry = payload  # type: ignore[misc]
+                    self._flash_ripple_now(int(rx), int(ry))
+                elif kind == "highlight":
+                    hx, hy, hw, hh, hlbl, hdur = payload  # type: ignore[misc]
+                    self._show_highlight_now(int(hx), int(hy), int(hw), int(hh), str(hlbl), float(hdur))
+                elif kind == "clear_highlight":
+                    self._clear_highlight_now()
         except queue.Empty:
             pass
 
-        # Smooth animated Gemini gradient glow
+        # Smooth animated Gemini gradient glow + live Skydive step readout inside the pill
         if self._state == "speaking":
             palette, speed = _GEMINI_PALETTE, 0.035
         elif self._state == "acting":
@@ -521,6 +678,28 @@ class JarvisOverlay:
             palette, speed = _OFFLINE_PALETTE, 0.015
         else:  # listening
             palette, speed = _GEMINI_PALETTE, 0.012
+
+        # Show live action text directly inside the oval pill whenever user isn't typing!
+        if self._entry and self._placeholder_active:
+            if self._state == "listening" or not self._status_hint:
+                display_txt = "Ask Jarvis..."
+                display_fg = _TEXT_MUTED
+            elif self._state == "acting":
+                display_txt = self._status_hint[:30]
+                display_fg = "#7dd3fc"
+            elif self._state == "speaking":
+                display_txt = "Speaking..."
+                display_fg = "#c4b5fd"
+            elif self._state == "paused":
+                display_txt = "Paused (Esc x2)"
+                display_fg = "#fbbf24"
+            else:
+                display_txt = self._status_hint[:30]
+                display_fg = _TEXT_MUTED
+            if self._entry.get() != display_txt:
+                self._entry.delete(0, "end")
+                self._entry.insert(0, display_txt)
+                self._entry.configure(fg=display_fg)
 
         self._phase = (self._phase + speed) % 1.0
         outer_col = _cycle_color(palette, self._phase)

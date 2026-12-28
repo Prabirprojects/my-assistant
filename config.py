@@ -63,6 +63,9 @@ class Config:
     media_resolution: str = "HIGH"
     # Preferred default browser for general websites (YouTube/YT Music/JioHotstar always use Brave)
     default_browser: str = "chrome"
+    # Chrome profile directory for Gmail & general browsing (e.g. "Profile 2" = Prabir)
+    chrome_profile: str = ""
+    gmail_address: str = ""
     # Floating glowing Gemini indicator bar (built-in tkinter, zero extra deps)
     overlay_enabled: bool = True
     # Safety & UX
@@ -105,6 +108,8 @@ class Config:
             vad_prefix_ms=max(20, min(400, _int_env("VAD_PREFIX_MS", 80))),
             media_resolution=os.getenv("MEDIA_RESOLUTION", "HIGH").strip().upper(),
             default_browser=os.getenv("DEFAULT_BROWSER", "chrome").strip().lower(),
+            chrome_profile=os.getenv("CHROME_PROFILE", "").strip(),
+            gmail_address=os.getenv("GMAIL_ADDRESS", "").strip(),
             overlay_enabled=(False if no_overlay else _bool_env("OVERLAY_ENABLED", True)),
             mouse_takeover_px=max(15, _int_env("MOUSE_TAKEOVER_PX", 45)),
             mouse_takeover_enabled=_bool_env("MOUSE_TAKEOVER_ENABLED", True),
