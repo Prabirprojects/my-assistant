@@ -757,7 +757,10 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
                     "keys": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Keys to press simultaneously in order.",
+                        "description": (
+                            "Modifier shortcuts like ['ctrl','f'] press simultaneously; "
+                            "non-modifier lists like ['down','down','enter'] press sequentially one by one."
+                        ),
                     },
                     "expected_window": {
                         "type": "string",
@@ -1302,14 +1305,21 @@ class ToolExecutor:
                     cx, cy = result["clicked_px"]
                     self._show_ripple(int(cx), int(cy))
                 st = str(result.get("status", ""))
-                if st in {"error", "not_found", "button_not_found", "contact_not_found", "wrong_window"}:
+                if st in {"error", "not_found", "button_not_found", "contact_not_found", "wrong_window", "no_change"}:
                     self._failed_sigs[sig] = self._failed_sigs.get(sig, 0) + 1
-                elif st == "ok" and sig in self._failed_sigs:
+                elif st == "ok" and name not in _verify_screen_actions and sig in self._failed_sigs:
                     self._failed_sigs.pop(sig, None)
 
             # Immediately show the AI the updated screen after visual/state-changing actions
             if name in _verify_screen_actions:
-                await asyncio.sleep(0.04 if name == "control_window" else (0.10 if name in {"open_app_or_url", "web_search"} else 0.05))
+                is_right_click = name == "click_screen" and str(args.get("button", "left")).lower() == "right"
+                if name == "control_window":
+                    settle = 0.05
+                elif name in {"open_app_or_url", "web_search"} or is_right_click:
+                    settle = 0.14
+                else:
+                    settle = 0.08
+                await asyncio.sleep(settle)
                 if self.config.screen_enabled and not self.safety.paused:
                     await self._push_fresh_frame()
                     if isinstance(result, dict) and before_thumb is not None and self.screen._last_thumb is not None:
@@ -1332,12 +1342,38 @@ class ToolExecutor:
                                     result["fallback_key"] = key
                             if not changed:
                                 result["status"] = "no_change"
+                                result["must_not_claim_success"] = True
                                 result["message"] = (
                                     f"Screen did NOT move when scrolling {direction} (already at edge, or window is not scrollable). "
                                     "Do NOT claim you scrolled!"
                                 )
-                if isinstance(result, dict) and "active_window" not in result:
-                    result["active_window"] = _get_active_window_title()
+                                self._failed_sigs[sig] = self._failed_sigs.get(sig, 0) + 1
+                        # Closed-loop honesty check: retry one frame for slow UI repaints, then refuse false 'ok'!
+                        elif (
+                            name in {"click_screen", "click_ui_element", "press_keys", "type_text", "whatsapp_call"}
+                            and not changed
+                            and result.get("status") == "ok"
+                        ):
+                            await asyncio.sleep(0.14)
+                            await self._push_fresh_frame()
+                            if self.screen._last_thumb is not None:
+                                diff_px2 = sum(ImageChops.difference(before_thumb, self.screen._last_thumb).histogram()[10:])
+                                changed = diff_px2 >= 6
+                                result["screen_changed"] = changed
+                            if not changed:
+                                result["status"] = "no_change"
+                                result["must_not_claim_success"] = True
+                                result["message"] = (
+                                    f"STOP: The screen did NOT visibly change after {name}. "
+                                    "The action did NOT take effect (nothing was opened, sent, or deleted). "
+                                    "Do NOT tell the user it succeeded — report honestly what happened or try a different UI element."
+                                )
+                                self._failed_sigs[sig] = self._failed_sigs.get(sig, 0) + 1
+                if isinstance(result, dict):
+                    if result.get("status") == "ok" and sig in self._failed_sigs:
+                        self._failed_sigs.pop(sig, None)
+                    if "active_window" not in result:
+                        result["active_window"] = _get_active_window_title()
             return result
 
         except pyautogui.FailSafeException:
@@ -1565,11 +1601,23 @@ class ToolExecutor:
                     "keys": norm_keys,
                     "message": "Ask the user verbally before re-calling with confirmed=true.",
                 }
+            _modifiers = {
+                "ctrl", "alt", "shift", "win", "command", "option",
+                "ctrlleft", "ctrlright", "altleft", "altright", "shiftleft", "shiftright",
+            }
             if len(norm_keys) == 1:
                 pyautogui.press(norm_keys[0])
-            else:
+                mode = "single"
+            elif any(k in _modifiers for k in norm_keys):
                 pyautogui.hotkey(*norm_keys)
-            return {"status": "ok", "keys": norm_keys}
+                mode = "chord"
+            else:
+                # Sequence of non-modifier keys (e.g. ['down', 'down', 'enter']) — press one by one!
+                for k in norm_keys:
+                    pyautogui.press(k)
+                    time.sleep(0.035)
+                mode = "sequence"
+            return {"status": "ok", "keys": norm_keys, "mode": mode}
 
         if name == "media_control":
             action = str(args.get("action", "play_pause")).strip().lower()

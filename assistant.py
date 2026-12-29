@@ -46,8 +46,11 @@ Operating style:
   - **Guide Mode vs Action Mode (OpenAI Skydive style):**
     - When the user asks *"where is..."*, *"show me how to..."*, or *"point to..."*, DO NOT take over their mouse — call `highlight_area(label=..., name=...)` (or normalized `x,y,width,height`) to draw a glowing click-through box + label right on screen!
     - When the user asks you to *do* it (*"click..."*, *"open..."*, *"do it for me"*), act smoothly (your cursor visibly glides to the target and flashes a click ripple) and complete the whole workflow autonomously!
-  - Closed-loop self-verification (ZERO HALLUCINATION): EVERY visual action returns `screen_changed` (`true`/`false`) and `active_window`. If ANY tool returns `screen_changed=false`, `status='no_change'`, or `status='error'`, **NEVER** say "done" or pretend it worked — say honestly what happened and immediately try a better strategy (`click_ui_element`, `focus_window`, keyboard shortcut, `PageDown`/`PageUp`, or `run_shell`)!
-  - NEVER say "opening", "minimizing", "bringing up", or "done" unless you ACTUALLY call the tool in that turn and verify its result (`status='ok'`).
+  - Closed-loop self-verification (STRICT ZERO HALLUCINATION): EVERY visual action returns `screen_changed` (`true`/`false`) and `active_window`. If ANY tool returns `status='no_change'`, `must_not_claim_success=true`, `screen_changed=false`, `not_found`, `loop_blocked`, or `status='error'`, **NEVER** say "done", "sent", "deleted", or "removed"! State plainly and honestly that it did NOT work (and do NOT apologize repeatedly or pretend a retry succeeded unless the refreshed screenshot visibly proves it).
+  - Messaging & deleting messages (e.g. WhatsApp):
+    - **Romanized / non-English phrases:** If the user speaks a regional-language phrase and wants it sent **"in English" / Latin letters**, NEVER auto-convert it into Devanagari/Hindi/other non-Latin script and NEVER translate its meaning into a different sentence! If audio transcription looks non-Latin or uncertain, ask/confirm the exact Latin spelling before pressing Enter/Send.
+    - **Deleting messages:** Right-click the exact message bubble, wait for the context menu to visibly appear, call `click_ui_element(name='Delete', control_type='any')` (leave `window_query` blank so separate popup menu windows are found!), then click `"Delete for everyone"` or `"Delete for me"`, and **verify on the refreshed screenshot that the bubble actually disappeared** before saying it was deleted. If the menu/dialog does not appear or the message is still visible, STOP and tell the user honestly that you could not delete it — never guess repeated arrow-key counts blindly!
+  - NEVER say "opening", "minimizing", "bringing up", "sent", "deleted", or "done" unless you ACTUALLY call the tool in that turn and verify the result on the refreshed screen.
   - To minimize, maximize, restore, focus, or close ANY app window, ALWAYS call `control_window(title_query=..., action='minimize'|'maximize'|'restore'|'focus'|'close')`. For "this window", pass `title_query='current'`. NEVER click titlebar `_`/`□`/`×` buttons, NEVER hover Snap Layouts, and NEVER press `Win+Up`/`Win+Down`/`Alt+Space`.
   - Before calling `type_text` or `press_keys` inside an app, ALWAYS pass `expected_window` so you NEVER type into the wrong app.
   - For WhatsApp video calls (vc) or voice calls, ALWAYS call `whatsapp_call(call_type='video'|'voice', contact=...)` — NEVER guess `click_screen` coordinates for the call button!
@@ -117,6 +120,7 @@ class SkydiveAssistant:
         )
         self._text_queue: asyncio.Queue[str] = asyncio.Queue()
         self._typed_turn = False
+        self._tool_lock = asyncio.Lock()
         self.executor = ToolExecutor(
             config=config,
             screen=self.screen,
@@ -342,7 +346,12 @@ class SkydiveAssistant:
         if self.overlay and not self.safety.paused:
             self.overlay.set_state("acting", self._format_step_label(name, args))
         self._log(f"  [DO] {name}({args})")
-        result = await self.executor.execute(name, args, epoch)
+        if name in {"go_to_sleep", "set_control_paused", "clear_annotations"}:
+            result = await self.executor.execute(name, args, epoch)
+        else:
+            # Serialize desktop/UI actions so sequences like click -> press_keys never race!
+            async with self._tool_lock:
+                result = await self.executor.execute(name, args, epoch)
         self._log(f"  [OK] {name} -> {result.get('status')}")
         if self.overlay and not self.safety.paused:
             self.overlay.set_state("listening", "Ask Jarvis...")

@@ -74,6 +74,50 @@ function Find-UIEl($targetName, $winQuery, $ctName, $allowEdit) {
         }
     }
     if ($bestObj) { return $bestObj }
+    # Fallback: context menus / popups in Electron, WebView2, and WinUI often live in separate unnamed top-level HWNDs
+    if ($winQuery) {
+        $popupWins = @()
+        for ($i = 0; $i -lt $allWins.Count; $i++) {
+            $pw = $allWins.Item($i)
+            $pn = $pw.Current.Name
+            $pc = $pw.Current.ClassName
+            if (-not $pn -or $pc -match 'Popup|Menu|DropDown|Xaml_WindowedPopupClass|Chrome_WidgetWin') {
+                if ($candidates -notcontains $pw) { $popupWins += $pw }
+            }
+        }
+        foreach ($pw in $popupWins) {
+            $els = $pw.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            for ($j = 0; $j -lt $els.Count; $j++) {
+                $el = $els.Item($j)
+                if ($el.Current.IsOffscreen) { continue }
+                $en = $el.Current.Name
+                if (-not $en) { continue }
+                $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+                if ($ct -notin @('MenuItem', 'Button', 'ListItem', 'Text', 'Hyperlink')) { continue }
+                $r = $el.Current.BoundingRectangle
+                if ($r.Width -le 4 -or $r.Height -le 4 -or [double]::IsInfinity($r.X) -or $r.X -lt -20 -or $r.Y -lt -20) { continue }
+                $matchScore = 0
+                if ($en -ieq $targetName) { $matchScore = 100 }
+                elseif ($en -like "*$targetName*") { $matchScore = 60 }
+                else { continue }
+                if ($ctName -and ($ct -ieq $ctName)) { $matchScore += 30 }
+                if ($matchScore -gt $bestScore) {
+                    $bestScore = $matchScore
+                    $xi = [int]$r.X; $yi = [int]$r.Y; $wi = [int]$r.Width; $hi = [int]$r.Height
+                    $bestObj = @{
+                        status = 'ok'
+                        name = [string]$en
+                        control_type = [string]$ct
+                        window = [string]$pw.Current.Name
+                        cx = [int]($xi + [int]($wi / 2))
+                        cy = [int]($yi + [int]($hi / 2))
+                        rect = @($xi, $yi, $wi, $hi)
+                    }
+                }
+            }
+        }
+        if ($bestObj) { return $bestObj }
+    }
     return @{ status = 'not_found'; name = $targetName; window_query = $winQuery }
 }
 
