@@ -1,6 +1,7 @@
 # Jarvis — Cloud-Based Voice & Screen AI Desktop Assistant (Windows)
 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![CI](https://github.com/Prabirprojects/my-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/Prabirprojects/my-assistant/actions/workflows/ci.yml)
 [![Gemini Live API](https://img.shields.io/badge/Gemini%20Live-API-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
