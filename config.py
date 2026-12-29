@@ -20,21 +20,40 @@ def _int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
         return default
-    return int(raw.strip())
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
 
 
 def _opt_int_env(name: str) -> int | None:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
         return None
-    return int(raw.strip())
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return None
 
 
 def _float_env(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or raw.strip() == "":
         return default
-    return float(raw.strip())
+    try:
+        return float(raw.strip())
+    except ValueError:
+        return default
+
+
+def _csv_domains_env(name: str) -> tuple[str, ...]:
+    raw = os.getenv(name, "")
+    domains: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+        if cleaned and cleaned not in domains:
+            domains.append(cleaned)
+    return tuple(domains)
 
 
 @dataclass(frozen=True)
@@ -61,10 +80,13 @@ class Config:
     vad_silence_ms: int = 220
     vad_prefix_ms: int = 80
     media_resolution: str = "HIGH"
-    # Preferred default browser for general websites (YouTube/YT Music/JioHotstar always use Brave)
+    # Preferred default browser for general websites: chrome, brave, edge, firefox, or system
     default_browser: str = "chrome"
-    # Chrome profile directory for Gmail & general browsing (e.g. "Profile 2" = Prabir)
+    # Optional comma-separated domains (e.g. "youtube.com,youtu.be") that always route to Brave
+    brave_sites: tuple[str, ...] = ()
+    # Optional Chrome profile directory for browsing & Gmail (e.g. "Default" or "Profile 2")
     chrome_profile: str = ""
+    # Optional Gmail address used by open_gmail_compose and SMTP outreach
     gmail_address: str = ""
     # Floating glowing Gemini indicator bar (built-in tkinter, zero extra deps)
     overlay_enabled: bool = True
@@ -107,7 +129,8 @@ class Config:
             vad_silence_ms=max(120, min(1000, _int_env("VAD_SILENCE_MS", 220))),
             vad_prefix_ms=max(20, min(400, _int_env("VAD_PREFIX_MS", 80))),
             media_resolution=os.getenv("MEDIA_RESOLUTION", "HIGH").strip().upper(),
-            default_browser=os.getenv("DEFAULT_BROWSER", "chrome").strip().lower(),
+            default_browser=os.getenv("DEFAULT_BROWSER", "chrome").strip().lower() or "chrome",
+            brave_sites=_csv_domains_env("BRAVE_SITES"),
             chrome_profile=os.getenv("CHROME_PROFILE", "").strip(),
             gmail_address=os.getenv("GMAIL_ADDRESS", "").strip(),
             overlay_enabled=(False if no_overlay else _bool_env("OVERLAY_ENABLED", True)),

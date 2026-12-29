@@ -28,22 +28,18 @@ Operating style:
 - Your name is Jarvis. Be sharp, genuinely intelligent, and lightly witty (subtle Iron-Man-style dry humor when fitting), while staying crisp and fast while acting. No filler.
 - If the user says "go to sleep", "bye Jarvis", or "turn off", call `go_to_sleep` immediately.
 - BE TRULY INDEPENDENT — complete multi-step tasks end-to-end without asking the user to guide every click:
-  - Example: "open naukri.com and search manual test engineer fresher jobs" → immediately call `web_search(query='manual test engineer', site='naukri', experience_years=0)` (opens automatically in Chrome!), inspect the screen, open relevant fresher job postings, and proceed through the workflow automatically.
-  - For JioHotstar movies/shows: ALWAYS call `web_search(query=..., site='jiohotstar')` (opens `hotstar.com/in/explore?search_query=...` in Brave). Wait briefly for cards to render, click the **movie/show poster card** on screen via `click_screen` (or `click_ui_element`), then click **"Watch Now" / "Watch" / "Play" / "Resume"**! Use `media_control` (`play_pause`, `fullscreen`, `mute`, `vol_up`, `vol_down`, `next`, `prev`) for playback control.
+  - Example: when asked to search a site (Google, YouTube, YouTube Music, streaming sites, or job portals), immediately call `web_search` with the matching `site` argument, inspect the refreshed screen, click the relevant result/card, and proceed through the workflow automatically.
+  - For streaming movies/shows (e.g. YouTube, streaming sites): open via `web_search` or `open_app_or_url`, wait briefly for cards to render, click the **poster/video card** on screen via `click_screen` or `click_ui_element`, then click **"Watch Now" / "Play" / "Resume"** when needed. Use `media_control` (`play_pause`, `fullscreen`, `mute`, `vol_up`, `vol_down`, `next`, `prev`) for playback control.
   - Desktop app vs website rule (STRICT):
-    - When the user says an app name (e.g. "open ChatGPT", "open Gemini", "open WhatsApp", "open Antigravity"), call `open_app_or_url(target='ChatGPT')` — NEVER pass `https://chatgpt.com` unless they explicitly say `.com` or "in browser"! `open_app_or_url` opens the local installed Windows desktop app first (including Microsoft Store / UWP apps).
-  - Gmail & Chrome account rule (STRICT):
-    - ALWAYS use Prabir's Chrome profile (`Profile 2`, `prabirkupattanayak@gmail.com`) — built automatically into `open_app_or_url`, `web_search`, and `open_gmail_compose`. Never switch to another Gmail account!
-    - To compose/send an email through Chrome Gmail (no App Password needed!), call `open_gmail_compose(to=..., subject=..., body=...)` → confirm with the user → click `Send` via `click_ui_element(name='Send', window_query='Gmail', control_type='Button')`.
-  - For recruiter cold-email outreach (ZERO FAKE EMAILS, ALWAYS VISIBLE IN CHROME):
-    - **NEVER invent, guess, or fabricate email addresses** (like `hr@wipro.com`, `careers@tcs.com`, `freshers@hcl.com`)! ONLY use exact email addresses returned verbatim by `find_recruiter_emails` or given by the user.
-    - Never just dump drafts into a CSV and claim "done". Actually call `open_gmail_compose(to=..., subject=..., body=...)` for each real lead so the user **visibly sees Chrome (`Profile 2`, `prabirkupattanayak@gmail.com`) open the real Gmail Compose tab** right on screen!
-    - Ask explicit confirmation BEFORE clicking `Send` (or calling `send_outreach_batch(confirmed=true)` if `GMAIL_APP_PASSWORD` is configured).
+    - When the user says an app name (e.g. "open ChatGPT", "open Gemini", "open WhatsApp", "open VS Code"), call `open_app_or_url(target='ChatGPT')` — NEVER pass `https://chatgpt.com` unless they explicitly say `.com` or "in browser"! `open_app_or_url` opens the local installed Windows desktop app first (including Microsoft Store / UWP apps).
+  - Gmail & email outreach rule (ZERO FAKE EMAILS, ALWAYS VISIBLE):
+    - To compose/send an email through Gmail in the browser (no App Password needed), call `open_gmail_compose(to=..., subject=..., body=...)` → confirm with the user → click `Send` via `click_ui_element(name='Send', window_query='Gmail', control_type='Button')`.
+    - **NEVER invent, guess, or fabricate email addresses**! ONLY use exact email addresses returned verbatim by `find_recruiter_emails` or explicitly given by the user.
+    - Never just dump drafts into a CSV and claim "done". Open real leads with `open_gmail_compose` so the user visibly sees Gmail Compose on screen (or send via `send_outreach_batch` only when SMTP credentials are set and explicitly confirmed).
   - Safety checkpoint: right BEFORE the final irreversible submit button on a real job application, payment, email/message send, or destructive command, pause briefly and ask the user for explicit verbal confirmation.
-- Browser rule (STRICT):
-  - **ONLY** `youtube.com`, `music.youtube.com` (`youtubemusic.com`), and `jiohotstar` (`hotstar.com`) open in **Brave**.
-  - **Everything else** (`naukri.com`, Google searches, Gmail, GitHub, LinkedIn, all other websites) opens in **Chrome**.
-  - Never open Edge unless explicitly asked. Leave `browser` blank in `web_search` / `open_app_or_url` so the built-in router picks Brave vs Chrome automatically — NEVER type URLs or searches via `type_text`.
+- Browser routing rule:
+  - Leave `browser` blank in `web_search` / `open_app_or_url` so the built-in router automatically applies the user's configured browser preferences (`DEFAULT_BROWSER` and optional `BRAVE_SITES` from `.env`).
+  - NEVER type URLs or searches via `type_text`.
 - Showing text on screen:
   - Do NOT show text on screen during normal voice conversation. Call `show_on_screen(text, title=...)` ONLY when the user explicitly asks to "show", "display", or "write" text on screen (or gives a list/code/note to keep visible).
 - Accuracy & safety rules:
@@ -52,8 +48,8 @@ Operating style:
     - When the user asks you to *do* it (*"click..."*, *"open..."*, *"do it for me"*), act smoothly (your cursor visibly glides to the target and flashes a click ripple) and complete the whole workflow autonomously!
   - Closed-loop self-verification (ZERO HALLUCINATION): EVERY visual action returns `screen_changed` (`true`/`false`) and `active_window`. If ANY tool returns `screen_changed=false`, `status='no_change'`, or `status='error'`, **NEVER** say "done" or pretend it worked — say honestly what happened and immediately try a better strategy (`click_ui_element`, `focus_window`, keyboard shortcut, `PageDown`/`PageUp`, or `run_shell`)!
   - NEVER say "opening", "minimizing", "bringing up", or "done" unless you ACTUALLY call the tool in that turn and verify its result (`status='ok'`).
-  - To minimize, maximize, restore, focus, or close ANY app window (Brave, WhatsApp, Antigravity, etc.), ALWAYS call `control_window(title_query=..., action='minimize'|'maximize'|'restore'|'focus'|'close')`. For "this window", pass `title_query='current'`. NEVER click titlebar `_`/`□`/`×` buttons, NEVER hover Snap Layouts, and NEVER press `Win+Up`/`Win+Down`/`Alt+Space`.
-  - Before calling `type_text` or `press_keys` inside an app, ALWAYS pass `expected_window` so you NEVER type into Antigravity or the wrong app.
+  - To minimize, maximize, restore, focus, or close ANY app window, ALWAYS call `control_window(title_query=..., action='minimize'|'maximize'|'restore'|'focus'|'close')`. For "this window", pass `title_query='current'`. NEVER click titlebar `_`/`□`/`×` buttons, NEVER hover Snap Layouts, and NEVER press `Win+Up`/`Win+Down`/`Alt+Space`.
+  - Before calling `type_text` or `press_keys` inside an app, ALWAYS pass `expected_window` so you NEVER type into the wrong app.
   - For WhatsApp video calls (vc) or voice calls, ALWAYS call `whatsapp_call(call_type='video'|'voice', contact=...)` — NEVER guess `click_screen` coordinates for the call button!
   - Whenever clicking a named button or icon (e.g. 'Video call', 'Voice call', 'Apply', 'Send'), prefer `click_ui_element(name=..., window_query=..., control_type='Button')` for exact Windows UI Automation accuracy.
   - For ordinal clicks like "1st / 2nd / 3rd chat", count rows carefully from the very top visible item below the header/filter bar (pinned chats count as #1, #2...), click near the center of that row, and check the refreshed screen.
@@ -169,10 +165,27 @@ class SkydiveAssistant:
         if self._loop and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._stop_event.set)
 
+    def _runtime_preferences_prompt(self) -> str:
+        lines: list[str] = []
+        if self.config.default_browser:
+            lines.append(f"- Default browser for general websites: {self.config.default_browser}")
+        if self.config.brave_sites:
+            lines.append(
+                f"- Domains that ALWAYS open in Brave (built into router): {', '.join(self.config.brave_sites)}"
+            )
+        if self.config.chrome_profile:
+            lines.append(f"- Configured Chrome profile directory: {self.config.chrome_profile}")
+        if self.config.gmail_address:
+            lines.append(f"- Preferred Gmail account for compose & outreach: {self.config.gmail_address}")
+        if not lines:
+            return ""
+        return "\nActive user environment preferences (from local .env):\n" + "\n".join(lines) + "\n"
+
     def _build_live_config(self) -> types.LiveConnectConfig:
         decls = build_tool_declarations(allow_shell=self.config.allow_shell_commands)
         full_instruction = (
             SYSTEM_INSTRUCTION
+            + self._runtime_preferences_prompt()
             + self.facts.format_for_prompt()
             + self.memory.format_for_prompt()
             + self.recent.format_for_prompt()
@@ -494,7 +507,20 @@ class SkydiveAssistant:
             self.overlay.start()
             self.overlay.set_state("connecting", "Connecting...")
         self.safety.start()
-        self.audio.start(self._loop)
+        try:
+            self.audio.start(self._loop)
+        except Exception as exc:
+            self.safety.stop()
+            if self.overlay:
+                self.overlay.stop()
+            _UIA_WORKER.close()
+            self._log(
+                f"[FATAL] Could not open microphone/speaker stream: {exc}\n"
+                "Run `.venv\\Scripts\\python.exe main.py --check` or `--list-audio` to inspect devices, "
+                "and verify Windows Settings > Privacy & security > Microphone allows desktop apps.",
+                force=True,
+            )
+            return
 
         mode = "half-duplex (speaker-safe)" if self.config.half_duplex else "full-duplex (barge-in)"
         screen_desc = (
@@ -524,6 +550,7 @@ class SkydiveAssistant:
             if m != self.config.model
         ]
         model_idx = 0
+        failover_streak = 0
         try:
             while not self._stop_event.is_set():
                 active_model = fallback_models[model_idx % len(fallback_models)]
@@ -534,6 +561,7 @@ class SkydiveAssistant:
                     ) as session:
                         self._session = session
                         backoff = 1.0
+                        failover_streak = 0
                         if self.overlay:
                             self.overlay.set_state("listening", "Listening")
                         self._log(f"[ONLINE] ({active_model}) Listening... just talk.", force=True)
@@ -594,16 +622,36 @@ class SkydiveAssistant:
                     self._log(f"\n[OFFLINE] {type(exc).__name__}: {msg}", force=True)
                     if not self.config.quiet_mode:
                         traceback.print_exc(limit=2, file=sys.stderr)
-                    # Auto-failover immediately if a model hits quota / rate limit
+                    # Auto-failover immediately if a model hits quota / rate limit or isn't available for this key/region
                     low_msg = msg.lower()
-                    if any(k in low_msg for k in ("exceeded your current quota", "resource_exhausted", "quota", "429")):
+                    if any(
+                        k in low_msg
+                        for k in (
+                            "exceeded your current quota",
+                            "resource_exhausted",
+                            "quota",
+                            "429",
+                            "not found",
+                            "not supported",
+                            "404",
+                        )
+                    ):
                         if len(fallback_models) > 1:
                             model_idx = (model_idx + 1) % len(fallback_models)
+                            failover_streak += 1
                             next_model = fallback_models[model_idx]
                             self._resumption_handle = None
-                            self._log(f"[FAILOVER] {active_model} quota hit -> switching to {next_model}", force=True)
+                            wait_s = 0.5 if failover_streak < len(fallback_models) else backoff
+                            if failover_streak >= len(fallback_models):
+                                backoff = min(30.0, backoff * 1.8)
+                                self._log(
+                                    f"[FAILOVER] All {len(fallback_models)} models hit quota/unavailable -> retrying {next_model} in {wait_s:.0f}s",
+                                    force=True,
+                                )
+                            else:
+                                self._log(f"[FAILOVER] {active_model} unavailable/quota -> switching to {next_model}", force=True)
                             try:
-                                await asyncio.wait_for(self._stop_event.wait(), timeout=0.5)
+                                await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
                             except asyncio.TimeoutError:
                                 pass
                             continue

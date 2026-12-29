@@ -34,7 +34,7 @@ _DEFAULT_LESSONS: list[dict[str, str]] = [
     },
     {
         "category": "browser",
-        "lesson": "ONLY youtube.com, music.youtube.com (youtubemusic.com), and jiohotstar (hotstar.com) open in Brave. EVERYTHING ELSE (naukri.com, Google, Gmail, all other sites) opens in Chrome. Never open Edge unless explicitly asked.",
+        "lesson": "Leave browser blank in web_search and open_app_or_url so the built-in router honors the user's configured DEFAULT_BROWSER and optional BRAVE_SITES. Never type URLs or searches via type_text.",
     },
     {
         "category": "display",
@@ -123,16 +123,7 @@ class LessonMemory:
         return "\nLearned rules & past corrections (strictly follow these):\n" + "\n".join(lines) + "\n"
 
 
-_DEFAULT_FACTS: dict[str, str] = {
-    "user_name": "Prabir Kumar Pattanayak",
-    "gmail": "prabirkupattanayak@gmail.com",
-    "chrome_profile": "Profile 2 (Prabir)",
-    "github": "https://github.com/Prabirprojects",
-    "portfolio": "https://prabirprojects.github.io",
-    "browser_brave_sites": "youtube.com, music.youtube.com, jiohotstar (hotstar.com)",
-    "browser_default": "Chrome (Profile 2) for everything else",
-    "preferred_domains": "Manual Test Engineer (fresher), QA, Python, AI/ML",
-}
+_DEFAULT_FACTS: dict[str, str] = {}
 
 
 class UserMemory:

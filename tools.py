@@ -353,6 +353,11 @@ def _find_browser_exe(browser: str) -> str | None:
             os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
             os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
         ],
+        "firefox": [
+            shutil.which("firefox") or "",
+            os.path.expandvars(r"%ProgramFiles%\Mozilla Firefox\firefox.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe"),
+        ],
     }
     for path in candidates.get(b, []):
         if path and os.path.exists(path):
@@ -415,22 +420,30 @@ _SITE_ALIASES: dict[str, str] = {
     "chatgpt.com": "https://chatgpt.com",
 }
 
-# Sites that ALWAYS open in Brave; everything else opens in default_browser (Chrome)
-_BRAVE_DOMAINS: tuple[str, ...] = (
-    "youtube.com",
-    "youtu.be",
-    "youtubemusic.com",
-    "jiohotstar.com",
-    "hotstar.com",
-)
+def _pick_browser_for_url(
+    url: str,
+    requested_browser: str = "",
+    default_browser: str = "chrome",
+    brave_sites: tuple[str, ...] = (),
+) -> str:
+    req = requested_browser.strip().lower()
+    if req:
+        return req
+    if brave_sites:
+        host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
+        if any(host == d or host.endswith("." + d) for d in brave_sites):
+            return "brave"
+    return default_browser.strip().lower() or "chrome"
 
 
-def _pick_browser_for_url(url: str, requested_browser: str = "", default_browser: str = "chrome") -> str:
-    host = (urllib.parse.urlparse(url).hostname or "").lower().rstrip(".")
-    is_brave_site = any(host == d or host.endswith("." + d) for d in _BRAVE_DOMAINS)
-    if is_brave_site:
-        return requested_browser.strip().lower() or "brave"
-    return requested_browser.strip().lower() or default_browser.strip().lower() or "chrome"
+def _resolve_browser_exe(chosen: str) -> str | None:
+    if chosen == "system":
+        return None
+    for candidate in (chosen, "chrome", "brave", "edge", "firefox"):
+        exe = _find_browser_exe(candidate)
+        if exe:
+            return exe
+    return None
 
 
 def _normalize_url(target: str) -> str | None:
@@ -441,7 +454,7 @@ def _normalize_url(target: str) -> str | None:
         return t
     if tl in _SITE_ALIASES:
         return _SITE_ALIASES[tl]
-    # Bare domain like "naukri.com", "reddit.com/r/python", "docs.python.org"
+    # Bare domain like "example.com", "reddit.com/r/python", "docs.python.org"
     if (
         " " not in t
         and "." in t
@@ -464,6 +477,7 @@ def _open_target(
     browser: str = "",
     default_browser: str = "chrome",
     chrome_profile: str = "",
+    brave_sites: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     t = target.strip()
     tl = t.lower()
@@ -474,11 +488,16 @@ def _open_target(
     is_protocol = (not explicit_url) and ":" in tl and not (len(t) >= 2 and t[1] == ":") and " " not in t.split(":", 1)[0]
     is_path = os.path.exists(t)
 
-    # 1. Explicit URL or bare domain (e.g. "naukri.com", "chatgpt.com", "https://...") -> browser router
+    # 1. Explicit URL or bare domain (e.g. "chatgpt.com", "https://...") -> browser router
     if explicit_url:
         url = _normalize_url(t) or ("https://" + t)
-        chosen = _pick_browser_for_url(url, requested_browser=browser, default_browser=default_browser)
-        exe = _find_browser_exe(chosen) or _find_browser_exe("chrome") or _find_browser_exe("brave")
+        chosen = _pick_browser_for_url(
+            url,
+            requested_browser=browser,
+            default_browser=default_browser,
+            brave_sites=brave_sites,
+        )
+        exe = _resolve_browser_exe(chosen)
         if exe:
             cmd = [exe]
             if os.path.basename(exe).lower() == "chrome.exe" and chrome_profile:
@@ -536,11 +555,16 @@ def _open_target(
         if uwp:
             return uwp
 
-    # 7. Site alias fallback ONLY when no desktop app matched (e.g. "youtube music", "jiohotstar")
+    # 7. Site alias fallback ONLY when no desktop app matched (e.g. "youtube music", "gmail")
     site_url = _SITE_ALIASES.get(tl)
     if site_url:
-        chosen = _pick_browser_for_url(site_url, requested_browser=browser, default_browser=default_browser)
-        exe = _find_browser_exe(chosen) or _find_browser_exe("chrome") or _find_browser_exe("brave")
+        chosen = _pick_browser_for_url(
+            site_url,
+            requested_browser=browser,
+            default_browser=default_browser,
+            brave_sites=brave_sites,
+        )
+        exe = _resolve_browser_exe(chosen)
         if exe:
             cmd = [exe]
             if os.path.basename(exe).lower() == "chrome.exe" and chrome_profile:
@@ -750,8 +774,8 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
         types.FunctionDeclaration(
             name="web_search",
             description=(
-                "ALWAYS use this for Google, YouTube, YouTube Music, JioHotstar, or Naukri jobs searches instead of type_text! "
-                "Automatically routes YouTube/YouTube Music/JioHotstar to Brave, and everything else (Google, Naukri, etc.) to Chrome."
+                "ALWAYS use this for Google, YouTube, YouTube Music, JioHotstar, or Naukri searches instead of type_text! "
+                "Automatically routes URLs using the user's configured DEFAULT_BROWSER and optional BRAVE_SITES."
             ),
             behavior="BLOCKING",
             parameters={
@@ -765,7 +789,7 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
                     },
                     "browser": {
                         "type": "string",
-                        "description": "Leave blank to auto-route (Brave for YT/YT Music/JioHotstar, Chrome for all else).",
+                        "description": "Leave blank to auto-route using the user's configured browser rules.",
                     },
                 },
                 "required": ["query"],
@@ -774,7 +798,7 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
         types.FunctionDeclaration(
             name="media_control",
             description=(
-                "Control media playback instantly (JioHotstar, YouTube, YouTube Music, VLC, Spotify): "
+                "Control media playback instantly (YouTube, YouTube Music, Spotify, VLC, streaming tabs): "
                 "play_pause, next, prev, mute, vol_up, vol_down, or fullscreen."
             ),
             behavior="BLOCKING",
@@ -1014,13 +1038,13 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
             name="find_recruiter_emails",
             description=(
                 "Search public career/hiring web pages for recruiter email addresses matching a job domain "
-                "(e.g. 'Manual Test Engineer fresher Bangalore') or explicit company URLs. Saves deduplicated leads to outreach_leads.csv."
+                "or explicit company URLs. Saves deduplicated leads to outreach_leads.csv."
             ),
             behavior="BLOCKING",
             parameters={
                 "type": "object",
                 "properties": {
-                    "domain_query": {"type": "string", "description": "Job domain/role/location query"},
+                    "domain_query": {"type": "string", "description": "Job domain/role/location query (e.g. 'Python Developer London')"},
                     "urls": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1034,8 +1058,8 @@ def build_tool_declarations(allow_shell: bool = True) -> list[types.FunctionDecl
         types.FunctionDeclaration(
             name="open_gmail_compose",
             description=(
-                "Open a pre-filled Gmail compose tab directly in Chrome using the user's pinned Prabir account "
-                "(prabirkupattanayak@gmail.com, Profile 2) — works with zero App Password! "
+                "Open a pre-filled Gmail compose tab directly in the user's browser "
+                "(uses configured GMAIL_ADDRESS and CHROME_PROFILE from .env when set) — works with zero App Password! "
                 "Always review recipient/subject/body and confirm with the user before clicking Send."
             ),
             behavior="BLOCKING",
@@ -1565,20 +1589,22 @@ class ToolExecutor:
             to_addr = str(args["to"]).strip()
             subj = str(args["subject"]).strip()
             body = str(args["body"]).strip()
-            authuser = self.config.gmail_address or "prabirkupattanayak@gmail.com"
-            params = urllib.parse.urlencode(
-                {"view": "cm", "fs": "1", "authuser": authuser, "to": to_addr, "su": subj, "body": body},
-                quote_via=urllib.parse.quote,
-            )
+            authuser = self.config.gmail_address.strip()
+            query_params: dict[str, str] = {"view": "cm", "fs": "1", "to": to_addr, "su": subj, "body": body}
+            if authuser:
+                query_params["authuser"] = authuser
+            params = urllib.parse.urlencode(query_params, quote_via=urllib.parse.quote)
             url = f"https://mail.google.com/mail/?{params}"
+            target_browser = "chrome" if self.config.chrome_profile else self.config.default_browser
             res = _open_target(
                 url,
-                browser="chrome",
-                default_browser="chrome",
+                browser=target_browser,
+                default_browser=self.config.default_browser,
                 chrome_profile=self.config.chrome_profile,
+                brave_sites=self.config.brave_sites,
             )
             time.sleep(0.35)
-            res.update({"to": to_addr, "account": authuser, "active_window": _get_active_window_title()})
+            res.update({"to": to_addr, "account": authuser or "browser_default", "active_window": _get_active_window_title()})
             return res
 
         if name == "web_search":
@@ -1610,6 +1636,7 @@ class ToolExecutor:
                 browser=requested_browser,
                 default_browser=self.config.default_browser,
                 chrome_profile=self.config.chrome_profile,
+                brave_sites=self.config.brave_sites,
             )
             time.sleep(0.25)
             res.update({"url": url, "active_window": _get_active_window_title()})
@@ -1625,6 +1652,7 @@ class ToolExecutor:
                 browser=browser,
                 default_browser=self.config.default_browser,
                 chrome_profile=self.config.chrome_profile,
+                brave_sites=self.config.brave_sites,
             )
             if res.get("method") != "restored_existing_window":
                 time.sleep(0.25)
